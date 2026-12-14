@@ -28,15 +28,23 @@ class BlackjackFixtureExpectation:
     is_pair: Optional[bool] = None
 
 
-def _parse_total_token(token: str) -> Tuple[int, bool]:
-    """Parse '10', 's18' (soft 18), or '1-11' (soft 1/11 -> 11, True)."""
+def _parse_total_token(token: str) -> Tuple[int, bool, bool]:
+    """Parse '10', 's18' (soft), 'p12' (pair), 'sp12'/'ps12' (soft+pair), or '1-11'."""
     cleaned = token.strip().lower()
-    if cleaned.startswith("s") and cleaned[1:].isdigit():
-        return int(cleaned[1:]), True
     if "-" in cleaned:
         _, high = cleaned.split("-", 1)
-        return int(high), True
-    return int(cleaned), False
+        return int(high), True, False
+
+    is_soft = False
+    is_pair = False
+    while cleaned and cleaned[0] in ("s", "p"):
+        if cleaned[0] == "s":
+            is_soft = True
+        elif cleaned[0] == "p":
+            is_pair = True
+        cleaned = cleaned[1:]
+
+    return int(cleaned), is_soft, is_pair
 
 
 def parse_blackjack_fixture_filename(image_path: Path) -> BlackjackFixtureExpectation:
@@ -48,20 +56,22 @@ def parse_blackjack_fixture_filename(image_path: Path) -> BlackjackFixtureExpect
             f"Fixture {image_path.name!r} must follow '<playerTotal>_<dealerTotal>[__<label>].png'."
         )
 
-    player_total, player_is_soft = _parse_total_token(parts[0])
-    dealer_total, _ = _parse_total_token(parts[1])
+    player_total, player_is_soft, player_is_pair = _parse_total_token(parts[0])
+    dealer_total, _, _ = _parse_total_token(parts[1])
 
     sidecar_path = image_path.with_suffix(".json")
     sidecar = {}
     if sidecar_path.is_file():
         sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
 
+    is_pair = sidecar.get("is_pair", True if player_is_pair else None)
+
     return BlackjackFixtureExpectation(
         path=image_path,
         player_total=player_total,
         player_is_soft=player_is_soft,
         dealer_total=dealer_total,
-        is_pair=sidecar.get("is_pair"),
+        is_pair=is_pair,
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import builtins
 from collections import deque
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,43 +50,58 @@ def _save_manual_snapshot(
     snapshots: Deque[Dict[str, Any]],
     fallback_window=None,
 ) -> Optional[Path]:
-    """Persist the rolling buffer of recent decision frames (or current window) via ErrorRecorder."""
-    if snapshots:
-        history = list(snapshots)
-        latest = history[-1]
-        bundle_dir = recorder.record(
-            category="blackjack_manual",
-            stage="manual_capture",
-            game_window_image=latest["game_image"],
-            extra={
-                "count": len(history),
-                "frames": [
-                    {
-                        "index": idx,
-                        "player_total": snap["player_total"],
-                        "dealer_total": snap["dealer_total"],
-                        "is_soft": snap["is_soft"],
-                        "is_pair": snap["is_pair"],
-                        "decision": snap["decision"],
-                        "captured_at": snap["captured_at"],
-                    }
-                    for idx, snap in enumerate(history)
-                ],
-            },
-        )
-        for idx, snap in enumerate(history):
-            prefix = f"s{snap['player_total']}" if snap["is_soft"] else str(snap["player_total"])
-            fname = f"frame_{idx:02d}_{prefix}_{snap['dealer_total']}_{snap['decision']}.png"
-            cv.imwrite(str(bundle_dir / fname), snap["game_image"])
-        return bundle_dir
-    if fallback_window is not None:
-        return recorder.record(
-            category="blackjack_manual",
-            stage="manual_capture",
-            game_window_image=grab_window_bgr(fallback_window),
-            extra={"note": "Captured before any hand decision was recorded."},
-        )
-    return None
+    """Persist current window + rolling buffer of recent decision frames via ErrorRecorder."""
+    current_img = grab_window_bgr(fallback_window) if fallback_window is not None else None
+    history = list(snapshots)
+
+    if current_img is None and not history:
+        return None
+
+    primary_img = current_img if current_img is not None else history[-1]["game_image"]
+    bundle_dir = recorder.record(
+        category="blackjack_manual",
+        stage="manual_capture",
+        game_window_image=primary_img,
+        extra={
+            "has_current_window": current_img is not None,
+            "count": len(history),
+            "frames": [
+                {
+                    "index": idx,
+                    "player_total": snap["player_total"],
+                    "dealer_total": snap["dealer_total"],
+                    "is_soft": snap["is_soft"],
+                    "is_pair": snap["is_pair"],
+                    "decision": snap["decision"],
+                    "captured_at": snap["captured_at"],
+                }
+                for idx, snap in enumerate(history)
+            ],
+        },
+    )
+    for idx, snap in enumerate(history):
+        prefix = f"s{snap['player_total']}" if snap["is_soft"] else str(snap["player_total"])
+        fname = f"frame_{idx:02d}_{prefix}_{snap['dealer_total']}_{snap['decision']}.png"
+        cv.imwrite(str(bundle_dir / fname), snap["game_image"])
+    return bundle_dir
+
+
+def _start_hotkey_listener(on_hotkey: Callable[[], None], vk_code: int = VK_F9) -> threading.Event:
+    """Watch for global F9 presses in a background thread so taps during OCR are never missed."""
+    stop_event = threading.Event()
+
+    def _watch() -> None:
+        was_down = is_key_pressed(vk_code)
+        while not stop_event.is_set():
+            is_down = is_key_pressed(vk_code)
+            if is_down and not was_down:
+                on_hotkey()
+            was_down = is_down
+            time.sleep(0.05)
+
+    thread = threading.Thread(target=_watch, daemon=True)
+    thread.start()
+    return stop_event
 
 
 def _sleep_with_hotkey(
@@ -215,9 +231,16 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
     def _handle_save_hotkey() -> None:
         saved = _save_manual_snapshot(recorder, recent_snapshots, fallback_window=game_window)
         if saved is not None:
-            _log(f"[SAVED] Manual snapshot ({len(recent_snapshots)} frames) -> {saved}")
+            _log(f"[SAVED] Manual snapshot ({len(recent_snapshots)} buffered + current) -> {saved}")
+
+    hotkey_event = threading.Event()
+    _start_hotkey_listener(hotkey_event.set)
 
     while True:
+        if hotkey_event.is_set():
+            hotkey_event.clear()
+            _handle_save_hotkey()
+
         try:
             game_image = grab_window_bgr(game_window)
 
@@ -246,20 +269,22 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
                         )
                         active_roi = split_roi
                         active_stage = split_stage
-                    except ValueError:
+                    except ValueError as exc:
+                        _log(f"OCR error ({exc}) -> fallback Hit")
                         left_click(game_window, layout.hit_button)
                         move_to_window_corner(game_window)
-                        _sleep_with_hotkey(1.5, _handle_save_hotkey)
+                        time.sleep(1.5)
                         continue
 
                 try:
                     dealer_total, _ = extractor.extract_total(
                         game_image, layout.dealer_value, stage="dealer_card"
                     )
-                except ValueError:
+                except ValueError as exc:
+                    _log(f"OCR error ({exc}) -> fallback Hit")
                     left_click(game_window, layout.hit_button)
                     move_to_window_corner(game_window)
-                    _sleep_with_hotkey(1.5, _handle_save_hotkey)
+                    time.sleep(1.5)
                     continue
 
                 is_pair = extractor.has_split_button(game_image)
@@ -331,7 +356,11 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
             left_click(game_window, layout.stand_button)
 
         # move_to_window_corner(game_window)
-        _sleep_with_hotkey(1.5, _handle_save_hotkey)
+        for _ in range(15):
+            if hotkey_event.is_set():
+                hotkey_event.clear()
+                _handle_save_hotkey()
+            time.sleep(0.1)
 
 
 if __name__ == "__main__":

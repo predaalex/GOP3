@@ -64,6 +64,8 @@ Drop labeled Blackjack screenshots into `tests/fixtures/blackjack/` using:
 Examples:
 - `10_10__bj_image.png` (`player_total=10`, `is_soft=False`, `dealer_total=10`)
 - `s18_10__soft.png` or `1-11_10__ace.png` (soft hands `is_soft=True`)
+- `p12_3__pair.png` (`is_pair=True`)
+- `sp12_3__aces.png` or `ps12_3__aces.png` (both `is_soft=True` and `is_pair=True`)
 
 Run the test suite with:
 
