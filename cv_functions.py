@@ -22,9 +22,10 @@ opponents_cards_coords = [
     [(490, 500), (590, 610)],
 ]
 call_button_coords = [(766, 847), (1100, 915)]
-my_money_coords = [(919, 727), (1030, 765)]
+my_money_coords = [(918, 727), (1030, 765)]
 pytesseract.pytesseract.tesseract_cmd = r"C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe"
 counter = 0
+game_size = [1624, 942]
 
 
 def convert_string_to_int(number_string):
@@ -557,7 +558,9 @@ def conservative_continue_prob(R, opponents):
 
 
 if __name__ == '__main__':
-    game_window = pygetwindow.getWindowsWithTitle('GOP3')[0]
+    game_window = pygetwindow.getWindowsWithTitle('GOP')[1]
+    game_window.activate()
+    game_window.resizeTo(game_size[0], game_size[1])
 
     while True:
 

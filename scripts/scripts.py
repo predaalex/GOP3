@@ -2,7 +2,7 @@ import os
 import cv2 as cv
 import cv_functions
 
-img = cv.imread("../resources/full_table.png", cv.IMREAD_UNCHANGED)
+img = cv.imread("../resources/test_images/full_table.png", cv.IMREAD_UNCHANGED)
 
 coords = [
     [(481, 267), (559, 374)],
