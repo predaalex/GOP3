@@ -1,99 +1,92 @@
+"""Interactive helper to capture and label card templates from a live GOP3 window."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
 import cv2 as cv
-import pygetwindow
-import os
 
-import cv_functions
+from gop3.config import PROJECT_ROOT, PokerLayout
+from gop3.core.capture import find_game_window, grab_window_gray
+from gop3.core.vision import extract_roi
 
-save_dir = os.path.join(os.curdir, "cards")
 
-os.makedirs(save_dir, exist_ok=True)
+def main() -> None:
+    save_dir = PROJECT_ROOT / "cards"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    layout = PokerLayout()
+    game_window = find_game_window(title="GOP3", size=None, activate=False)
 
-game_window = pygetwindow.getWindowsWithTitle('GOP3')[1]
-counter = 0
-while True:
-    game_image = cv_functions.get_image(game_window)
-    cv.imshow("screenshot", game_image)
-    key = cv.waitKey(1) & 0xFF
+    while True:
+        game_image = grab_window_gray(game_window)
+        cv.imshow("screenshot", game_image)
+        key = cv.waitKey(1) & 0xFF
 
-    if key == 32:
-        print("Space: ScreenShot!")
-        # Get img
-        game_image = cv_functions.get_image(game_window)
+        if key == 32:
+            print("Space: ScreenShot!")
+            game_image = grab_window_gray(game_window)
 
-        # Get each possible card
-        left_card = cv_functions.extract_image(game_image, cv_functions.left_card_coords)
-        right_card = cv_functions.extract_image(game_image, cv_functions.right_card_coords)
-        flop1_card = cv_functions.extract_image(game_image, cv_functions.flop1_coords)
-        flop2_card = cv_functions.extract_image(game_image, cv_functions.flop2_coords)
-        flop3_card = cv_functions.extract_image(game_image, cv_functions.flop3_coords)
-        turn_card = cv_functions.extract_image(game_image, cv_functions.turn_coords)
-        river_card = cv_functions.extract_image(game_image, cv_functions.river_coords)
+            left_card = extract_roi(game_image, layout.left_card)
+            right_card = extract_roi(game_image, layout.right_card)
+            flop1_card = extract_roi(game_image, layout.flop1)
+            flop2_card = extract_roi(game_image, layout.flop2)
+            flop3_card = extract_roi(game_image, layout.flop3)
+            turn_card = extract_roi(game_image, layout.turn)
+            river_card = extract_roi(game_image, layout.river)
 
-        # Position left, right, or flop (l, r, or f)
-        print("Press l, r, or f for position left, right, or flop")
-        position_key = cv.waitKey(0) & 0xFF
-        flop_position = ""
-        if position_key == ord('l'):
-            position = "left"
-        elif position_key == ord('r'):
-            position = "right"
-        else:
-            position = "flop"
-            print(f"Press 1, 2, 3, 4, or 4 for flop position")
-            flop_position = cv.waitKey(0) & 0xFF
-            flop_position = chr(flop_position)
-
-        print(f"Position: {position}{flop_position}")
-
-        # Get rank
-        print("Press h for hearth | c for clubs | d for diamonds | s for stripes")
-        rank = chr(cv.waitKey(0) & 0xFF)
-        print(f"Rank: {rank}")
-
-        # Get value
-        print("Press for value 1, 2, 3... 9, T, J, Q, K, A")
-        value = chr(cv.waitKey(0) & 0xFF)
-        print(f"Value: {value}")
-
-        # Construct card name and path
-        card_name = f"{rank}{value}"
-        position_dir = os.path.join(save_dir, position)
-
-        # Ensure the directory for the position exists
-        os.makedirs(position_dir, exist_ok=True)
-
-        card_path = os.path.join(position_dir, f"{card_name}.png")
-
-        # Check if the card already exists, then save
-        if not os.path.exists(card_path):
-
-            save_img = game_image
-
-            if position == "flop":
-                if flop_position == "1":
-                    save_img = flop1_card
-                elif flop_position == "2":
-                    save_img = flop2_card
-                elif flop_position == "3":
-                    save_img = flop3_card
-                elif flop_position == "4":
-                    save_img = turn_card
-                elif flop_position == "5":
-                    save_img = river_card
-                else:
-                    print("ce pla mea")
-            elif position == "left":
-                save_img = left_card
-            elif position == "right":
-                save_img = right_card
+            print("Press l, r, or f for position left, right, or flop")
+            position_key = cv.waitKey(0) & 0xFF
+            flop_position = ""
+            if position_key == ord("l"):
+                position = "left"
+            elif position_key == ord("r"):
+                position = "right"
             else:
-                print("Wrong position")
+                position = "flop"
+                print("Press 1, 2, 3, 4, or 5 for flop/turn/river position")
+                flop_position = chr(cv.waitKey(0) & 0xFF)
+
+            print(f"Position: {position}{flop_position}")
+            print("Press h for hearts | c for clubs | d for diamonds | s for spades")
+            rank = chr(cv.waitKey(0) & 0xFF)
+            print(f"Rank: {rank}")
+
+            print("Press for value 2, 3... 9, T, J, Q, K, A")
+            value = chr(cv.waitKey(0) & 0xFF)
+            print(f"Value: {value}")
+
+            card_name = f"{rank}{value}"
+            position_dir = Path(save_dir) / position
+            position_dir.mkdir(parents=True, exist_ok=True)
+            card_path = position_dir / f"{card_name}.png"
+
+            if card_path.exists():
+                print(f"Card {card_name} already exists in {position}")
                 continue
 
-            cv.imwrite(card_path, save_img)
+            flop_map = {
+                "1": flop1_card,
+                "2": flop2_card,
+                "3": flop3_card,
+                "4": turn_card,
+                "5": river_card,
+            }
+            if position == "flop":
+                save_img = flop_map.get(flop_position)
+                if save_img is None:
+                    print(f"Invalid flop position: {flop_position!r}")
+                    continue
+            elif position == "left":
+                save_img = left_card
+            else:
+                save_img = right_card
+
+            cv.imwrite(str(card_path), save_img)
             print(f"Saved: {card_path}")
-        else:
-            print(f"Card {card_name} already exists in {position}")
-    elif key == ord('q'):
-        cv.destroyAllWindows()
-        exit(0)
+        elif key == ord("q"):
+            cv.destroyAllWindows()
+            break
+
+
+if __name__ == "__main__":
+    main()

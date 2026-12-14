@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.idea/
+errors/
+*.log
+scripts/*.png
+cards/

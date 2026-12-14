@@ -1,43 +1,44 @@
-import cv2
-import cv_functions
+"""Interactive coordinate picker: click two corners on a screenshot to print ROI coords."""
 
-# Callback function to handle mouse events
-def click_event(event, x, y, flags, param):
-    if event == cv2.EVENT_LBUTTONDOWN:
-        # Print the coordinates
-        coords.append((x, y))
+from __future__ import annotations
 
-        if len(coords) == 2:
-            print(coords)
-            coords.clear()
+from pathlib import Path
+import sys
 
-        # Draw a small circle at the clicked point (for visual feedback)
-        cv2.circle(image, (x, y), 5, (255, 0, 0), -1)
+import cv2 as cv
 
-        # Display the coordinates on the image
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        cv2.putText(image, f"{x}, {y}", (x + 10, y + 10), font, 0.5, (255, 0, 0), 1, cv2.LINE_AA)
-
-        # Show the updated image
-        cv2.imshow('image', image)
+from gop3.config import TEST_IMAGES_DIR
 
 
-# Read the image
-image_path = '../resources/test_images/full_table.png'
-image = cv2.imread(image_path)
-coords = []
+def main(image_path: Path | None = None) -> None:
+    target = image_path or (TEST_IMAGES_DIR / "full_table.png")
+    image = cv.imread(str(target))
+    if image is None:
+        print(f"Error: Image not found or unable to load: {target}")
+        return
 
-if image is None:
-    print("Error: Image not found or unable to load.")
-else:
-    # Display the image in a window
-    cv2.imshow('image', image)
+    coords: list[tuple[int, int]] = []
 
-    # Set the mouse callback function to handle clicks
-    cv2.setMouseCallback('image', click_event)
+    def click_event(event, x, y, _flags, _param):
+        if event == cv.EVENT_LBUTTONDOWN:
+            coords.append((x, y))
+            if len(coords) == 2:
+                print(coords)
+                coords.clear()
 
-    # Wait for the user to press a key
-    cv2.waitKey(0)
+            cv.circle(image, (x, y), 5, (255, 0, 0), -1)
+            cv.putText(
+                image, f"{x}, {y}", (x + 10, y + 10),
+                cv.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 1, cv.LINE_AA,
+            )
+            cv.imshow("image", image)
 
-    # Destroy all OpenCV windows
-    cv2.destroyAllWindows()
+    cv.imshow("image", image)
+    cv.setMouseCallback("image", click_event)
+    cv.waitKey(0)
+    cv.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    arg_path = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    main(arg_path)

@@ -1,0 +1,219 @@
+"""Headless-safe Poker table state extractor with error artifact capture."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import cv2 as cv
+import numpy as np
+
+from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, PokerLayout
+from gop3.core.capture import to_grayscale
+from gop3.core.errors import ErrorRecorder
+from gop3.core.ocr import image_to_text_with_debug, parse_chip_amount
+from gop3.core.vision import extract_roi, match_template_score
+from gop3.games.poker.card_classifier import classify_card_v2
+from gop3.games.poker.models import PokerTableState
+
+
+class PokerTableExtractor:
+    """Extracts pot, call, hero stack, cards, and active opponents from a table frame."""
+
+    def __init__(
+        self,
+        layout: PokerLayout | None = None,
+        cards_dir: Path = CARDS_V2_DIR,
+        player_detection_dir: Path = PLAYER_DETECTION_DIR,
+        error_recorder: ErrorRecorder | None = None,
+        debug: bool = False,
+    ) -> None:
+        self.layout = layout or PokerLayout()
+        self.cards_dir = Path(cards_dir)
+        self.player_detection_dir = Path(player_detection_dir)
+        self.error_recorder = error_recorder or ErrorRecorder()
+        self.debug = debug
+
+    def _record_error(
+        self,
+        *,
+        stage: str,
+        game_window_image: np.ndarray,
+        roi_crop: np.ndarray,
+        preprocessed_image: Optional[np.ndarray],
+        roi_coords,
+        raw_text: str,
+        error: str,
+    ) -> None:
+        if self.error_recorder is None:
+            return
+        self.error_recorder.record(
+            category="poker",
+            stage=stage,
+            game_window_image=game_window_image,
+            roi_crop=roi_crop,
+            preprocessed_image=preprocessed_image,
+            roi_coords=roi_coords,
+            raw_text=raw_text,
+            error=error,
+        )
+
+    def extract_pot(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
+        """Extract the current pot value and raw OCR text."""
+        gray = to_grayscale(game_window_image)
+        pot_image = extract_roi(gray, self.layout.pot)
+        if self.debug:
+            cv.imshow("pot_image", pot_image)
+
+        text, processed_img = image_to_text_with_debug(
+            pot_image, thresh_function=cv.THRESH_BINARY_INV
+        )
+        pot_value = parse_chip_amount(text)
+        if pot_value is None:
+            self._record_error(
+                stage="pot",
+                game_window_image=game_window_image,
+                roi_crop=pot_image,
+                preprocessed_image=processed_img,
+                roi_coords=self.layout.pot,
+                raw_text=text,
+                error=f"Could not parse pot amount from OCR text: {text!r}",
+            )
+        return pot_value, text
+
+    def extract_my_money(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
+        """Extract the hero's current stack value and raw OCR text."""
+        gray = to_grayscale(game_window_image)
+        my_money_img = extract_roi(gray, self.layout.my_money)
+        upscaled = cv.resize(my_money_img, dsize=(0, 0), fx=3, fy=3)
+        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
+        sharpened = cv.filter2D(upscaled, -1, kernel)
+
+        h, w = sharpened.shape[:2]
+        mask = np.zeros((h, w), dtype=np.uint8)
+        mask[15:87, 15:] = 255
+        masked_img = cv.bitwise_and(sharpened, sharpened, mask=mask)
+
+        if self.debug:
+            cv.imshow("my_money", masked_img)
+
+        text, processed_img = image_to_text_with_debug(
+            masked_img, thresh_function=cv.THRESH_BINARY_INV
+        )
+        my_money = parse_chip_amount(text)
+        if my_money is None:
+            self._record_error(
+                stage="my_money",
+                game_window_image=game_window_image,
+                roi_crop=my_money_img,
+                preprocessed_image=processed_img,
+                roi_coords=self.layout.my_money,
+                raw_text=text,
+                error=f"Could not parse my_money amount from OCR text: {text!r}",
+            )
+        return my_money, text
+
+    def extract_call(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
+        """Extract the current call amount (0 for CHECK/CALL ANY, stack for ALL IN)."""
+        gray = to_grayscale(game_window_image)
+        call_image = extract_roi(gray, self.layout.call_button)
+        text, processed_img = image_to_text_with_debug(
+            call_image, thresh_function=cv.THRESH_BINARY_INV
+        )
+
+        if "CALL ANY" in text or "CHECK" in text:
+            return 0, text
+        if "ALL IN" in text:
+            my_money, _ = self.extract_my_money(game_window_image)
+            return my_money, text
+
+        parts = text.split(" ")
+        if len(parts) < 2:
+            self._record_error(
+                stage="call",
+                game_window_image=game_window_image,
+                roi_crop=call_image,
+                preprocessed_image=processed_img,
+                roi_coords=self.layout.call_button,
+                raw_text=text,
+                error=f"Could not parse call amount from OCR text: {text!r}",
+            )
+            return None, text
+
+        call_value = parse_chip_amount(parts[1])
+        if call_value is None:
+            self._record_error(
+                stage="call",
+                game_window_image=game_window_image,
+                roi_crop=call_image,
+                preprocessed_image=processed_img,
+                roi_coords=self.layout.call_button,
+                raw_text=text,
+                error=f"Could not parse call chip value from token: {parts[1]!r}",
+            )
+        return call_value, text
+
+    def extract_opponents(self, game_window_image: np.ndarray, threshold: float = 0.60) -> int:
+        """Count seated opponents still holding cards."""
+        gray = to_grayscale(game_window_image)
+        templates = [
+            cv.imread(str(path), cv.IMREAD_GRAYSCALE)
+            for path in sorted(self.player_detection_dir.iterdir())
+            if path.is_file()
+        ]
+        templates = [t for t in templates if t is not None]
+
+        players_number = 0
+        for coords in self.layout.opponents_cards:
+            possible_cards = extract_roi(gray, coords)
+            for template in templates:
+                if match_template_score(template, possible_cards) > threshold:
+                    players_number += 1
+                    break
+        return players_number
+
+    def extract_cards(self, game_window_image: np.ndarray) -> Tuple[List[str], List[str]]:
+        """Extract hero hand [left, right] and board [flop1, flop2, flop3, turn, river]."""
+        gray = to_grayscale(game_window_image)
+
+        def _classify(coords, pos: str) -> str:
+            crop = extract_roi(gray, coords)
+            result = classify_card_v2(crop, pos, cards_dir=self.cards_dir)
+            if not result:
+                return ""
+            return "".join(part for part in result if part is not None)
+
+        hand = [
+            _classify(self.layout.left_card, "left"),
+            _classify(self.layout.right_card, "right"),
+        ]
+        board = [
+            _classify(self.layout.flop1, "flop"),
+            _classify(self.layout.flop2, "flop"),
+            _classify(self.layout.flop3, "flop"),
+            _classify(self.layout.turn, "flop"),
+            _classify(self.layout.river, "flop"),
+        ]
+        return hand, board
+
+    def extract_table_values(self, game_window_image: np.ndarray) -> PokerTableState:
+        """Extract only money, pot, and call values (fast path for table-value checks)."""
+        my_money, money_raw = self.extract_my_money(game_window_image)
+        pot, pot_raw = self.extract_pot(game_window_image)
+        call_amount, call_raw = self.extract_call(game_window_image)
+        return PokerTableState(
+            my_money=my_money,
+            pot=pot,
+            call_amount=call_amount,
+            raw_ocr={"my_money": money_raw, "pot": pot_raw, "call": call_raw},
+        )
+
+    def extract_state(self, game_window_image: np.ndarray) -> PokerTableState:
+        """Extract full Poker table state (opponents, cards, money, pot, call)."""
+        opponents = self.extract_opponents(game_window_image)
+        hand, board = self.extract_cards(game_window_image)
+        values = self.extract_table_values(game_window_image)
+        values.hand = hand
+        values.board = board
+        values.opponents = opponents
+        return values
