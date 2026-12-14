@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import ctypes
 import random
 
 import pydirectinput
 
 from gop3.config import Point
+
+VK_F9 = 0x78
+
+
+def is_key_pressed(vk_code: int = VK_F9) -> bool:
+    """Return True if the given Windows virtual-key is currently held down."""
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk_code) & 0x8000)
+    except AttributeError:
+        return False
 
 
 def left_click(

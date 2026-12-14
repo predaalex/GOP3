@@ -15,22 +15,8 @@ from gop3.core.vision import extract_roi, match_template_location, match_templat
 
 
 def fix_extracted_cards_value(cards_value: str) -> str:
-    """Apply known EasyOCR misread normalizations for Blackjack card totals."""
-    if "(6" in cards_value:
-        cards_value = "10"
-    if cards_value in ("I/1", "MI)"):
-        cards_value = "1/11"
-    if cards_value == "74":
-        cards_value = "4"
-    if cards_value == "66":
-        cards_value = "6"
-    if cards_value == "I1":
-        cards_value = "11"
-    if cards_value == "I":
-        cards_value = "10"
-    if cards_value == "(8":
-        cards_value = "8"
-    return cards_value
+    """Normalize extracted card-value text (whitespace cleanup only; OCR tuned directly)."""
+    return cards_value.strip()
 
 
 def is_valid_card_value_text(value: str) -> bool:
@@ -76,12 +62,16 @@ class BlackjackExtractor:
         return self._templates[filename]
 
     def read_value_crop(self, roi_crop: np.ndarray) -> Tuple[str, np.ndarray]:
-        """Preprocess a card-value crop and read text via EasyOCR."""
-        upscaled = cv.resize(roi_crop, None, fx=3, fy=3, interpolation=cv.INTER_LINEAR)
-        blur = cv.blur(upscaled, (5, 5))
-        kernel = cv.getStructuringElement(cv.MORPH_RECT, (7, 7))
-        processed_img = cv.morphologyEx(blur, cv.MORPH_CLOSE, kernel)
-        results = [item[1] for item in self.reader.readtext(processed_img, text_threshold=0.3)]
+        """Upscale a card-value crop and read digits/'/' via EasyOCR."""
+        processed_img = cv.resize(roi_crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        results = [
+            item[1]
+            for item in self.reader.readtext(
+                processed_img,
+                allowlist="0123456789/",
+                text_threshold=0.3,
+            )
+        ]
         raw_text = results[0] if results else ""
         return raw_text, processed_img
 
