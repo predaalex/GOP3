@@ -108,7 +108,7 @@ class BlackjackExtractor:
             raise ValueError(f"Could not parse Blackjack {stage} value: {fixed!r}")
 
         is_soft = fixed.count("/") == 1
-        numeric_str = fixed[-2:] if is_soft else fixed
+        numeric_str = fixed.split("/", 1)[1] if is_soft else fixed
         numeric_val = int(numeric_str)
 
         if not (min_value <= numeric_val <= max_value):
