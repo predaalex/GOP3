@@ -10,6 +10,7 @@ from gop3.core.errors import ErrorRecorder
 from gop3.games.poker import simulation
 from gop3.games.poker.extractor import PokerTableExtractor
 from gop3.games.poker.strategy import conservative_continue_prob, decide_action_pro
+from gop3.core.ocr import format_chip_amount
 
 
 def run(config: AppConfig | None = None, debug: bool = False) -> None:
@@ -38,9 +39,9 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
             print(f"River cards: {state.board[4]}")
 
             my_money = state.my_money if state.my_money is not None else 5000
-            print(f"My money: {my_money}")
-            print(f"Pot value: {state.pot}")
-            print(f"Call Value: {state.call_amount}")
+            print(f"My money: {format_chip_amount(my_money)}")
+            print(f"Pot value: {format_chip_amount(state.pot)}")
+            print(f"Call Value: {format_chip_amount(state.call_amount)}")
 
             if state.pot is None or state.call_amount is None:
                 print("Skipping EV decision because pot or call failed to parse (error saved).")

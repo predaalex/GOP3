@@ -103,3 +103,33 @@ def pick_best_detection(
         return max(detections, key=len)
     valid = [d for d in detections if validator(d)]
     return max(valid, key=len) if valid else ""
+
+
+def format_chip_amount(value: Optional[int]) -> str:
+    """Format a chip amount for console output with M/K/B suffixes.
+
+    Console-only display helper; the underlying integer value is unchanged.
+    Only shortens exact multiples so round numbers stay readable while
+    non-exact values print in full:
+
+        0        -> "0"
+        1000     -> "1k"
+        5000     -> "5k"
+        1001     -> "1001"   (not an exact thousand)
+        1000000  -> "1M"
+        2000000  -> "2M"
+        1000001  -> "1000001" (not an exact million)
+        1000000000 -> "1B"
+        None     -> "N/A"
+    """
+    if value is None:
+        return "N/A"
+    if value == 0:
+        return "0"
+    if value >= 1_000_000_000 and value % 1_000_000_000 == 0:
+        return f"{value // 1_000_000_000}B"
+    if value >= 1_000_000 and value % 1_000_000 == 0:
+        return f"{value // 1_000_000}M"
+    if value >= 1_000 and value % 1_000 == 0:
+        return f"{value // 1_000}k"
+    return str(value)
