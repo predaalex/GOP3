@@ -6,12 +6,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2 as cv
-import numpy as np
 
 from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, PokerLayout
 from gop3.core.capture import to_grayscale
 from gop3.core.errors import ErrorRecorder
-from gop3.core.ocr import image_to_text_with_debug, parse_chip_amount
+from gop3.core.ocr import parse_chip_amount
 from gop3.core.vision import extract_roi, match_template_score
 from gop3.games.poker.card_classifier import classify_card_v2
 from gop3.games.poker.models import PokerTableState
@@ -69,22 +68,30 @@ class PokerTableExtractor:
         )
 
     def extract_pot(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
-        """Extract the current pot value and raw OCR text."""
+        """Extract the current pot value and raw OCR text (EasyOCR only)."""
         gray = to_grayscale(game_window_image)
         pot_image = extract_roi(gray, self.layout.pot)
         if self.debug:
             cv.imshow("pot_image", pot_image)
 
-        text, processed_img = image_to_text_with_debug(
-            pot_image, thresh_function=cv.THRESH_BINARY_INV
-        )
+        up = cv.resize(pot_image, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        results = self.reader.readtext(up, text_threshold=0.3)
+        detections = [item[1] for item in results]
+        text = " ".join(detections) if detections else ""
         pot_value = parse_chip_amount(text)
+        if pot_value is None:
+            # try individual detections in case the joined string has noise
+            for det in detections:
+                pot_value = parse_chip_amount(det)
+                if pot_value is not None:
+                    text = det
+                    break
         if pot_value is None:
             self._record_error(
                 stage="pot",
                 game_window_image=game_window_image,
                 roi_crop=pot_image,
-                preprocessed_image=processed_img,
+                preprocessed_image=None,
                 roi_coords=self.layout.pot,
                 raw_text=text,
                 error=f"Could not parse pot amount from OCR text: {text!r}",
@@ -92,48 +99,38 @@ class PokerTableExtractor:
         return pot_value, text
 
     def extract_my_money(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
-        """Extract the hero's current stack value and raw OCR text."""
+        """Extract the hero's current stack value and raw OCR text (EasyOCR only)."""
         gray = to_grayscale(game_window_image)
         my_money_img = extract_roi(gray, self.layout.my_money)
-        upscaled = cv.resize(my_money_img, dsize=(0, 0), fx=3, fy=3)
-        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]])
-        sharpened = cv.filter2D(upscaled, -1, kernel)
-
-        h, w = sharpened.shape[:2]
-        mask = np.zeros((h, w), dtype=np.uint8)
-        mask[15:87, 15:] = 255
-        masked_img = cv.bitwise_and(sharpened, sharpened, mask=mask)
 
         if self.debug:
-            cv.imshow("my_money", masked_img)
+            cv.imshow("my_money", my_money_img)
 
-        text, processed_img = image_to_text_with_debug(
-            masked_img, thresh_function=cv.THRESH_BINARY_INV
-        )
-        my_money = parse_chip_amount(text)
-        if my_money is None:
-            # EasyOCR fallback on a wider region that captures the full stack string
-            # (the tight my_money ROI can clip leading digits). Take the longest
-            # parseable detection so short garbage ("39,0") doesn't win.
-            wide = gray[720:770, 860:1040]
-            up = cv.resize(wide, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
-            candidates = []
-            for item in self.reader.readtext(
-                up, allowlist="0123456789,.", text_threshold=0.3
-            ):
-                candidate = parse_chip_amount(item[1])
-                if candidate is not None:
-                    candidates.append((len(item[1]), candidate, item[1]))
-            if candidates:
-                candidates.sort(key=lambda c: c[0], reverse=True)
-                _, my_money, text = candidates[0]
+        # EasyOCR on a wider region that captures the full stack string
+        # (the tight my_money ROI can clip leading digits). Take the longest
+        # parseable detection so short garbage ("39,0") doesn't win.
+        wide = gray[720:770, 860:1040]
+        up = cv.resize(wide, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        candidates = []
+        for item in self.reader.readtext(
+            up, allowlist="0123456789,.", text_threshold=0.3
+        ):
+            candidate = parse_chip_amount(item[1])
+            if candidate is not None:
+                candidates.append((len(item[1]), candidate, item[1]))
+        if candidates:
+            candidates.sort(key=lambda c: c[0], reverse=True)
+            _, my_money, text = candidates[0]
+        else:
+            my_money = None
+            text = ""
 
         if my_money is None:
             self._record_error(
                 stage="my_money",
                 game_window_image=game_window_image,
                 roi_crop=my_money_img,
-                preprocessed_image=processed_img,
+                preprocessed_image=None,
                 roi_coords=self.layout.my_money,
                 raw_text=text,
                 error=f"Could not parse my_money amount from OCR text: {text!r}",
@@ -141,12 +138,13 @@ class PokerTableExtractor:
         return my_money, text
 
     def extract_call(self, game_window_image: np.ndarray) -> Tuple[Optional[int], str]:
-        """Extract the current call amount (0 for CHECK/CALL ANY, stack for ALL IN)."""
+        """Extract the current call amount (0 for CHECK/CALL ANY, stack for ALL IN) using EasyOCR."""
         gray = to_grayscale(game_window_image)
         call_image = extract_roi(gray, self.layout.call_button)
-        text, processed_img = image_to_text_with_debug(
-            call_image, thresh_function=cv.THRESH_BINARY_INV
-        )
+
+        up = cv.resize(call_image, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        results = self.reader.readtext(up, text_threshold=0.3)
+        text = " ".join(item[1] for item in results) if results else ""
 
         if "CALL ANY" in text or "CHECK" in text:
             return 0, text
@@ -160,7 +158,7 @@ class PokerTableExtractor:
                 stage="call",
                 game_window_image=game_window_image,
                 roi_crop=call_image,
-                preprocessed_image=processed_img,
+                preprocessed_image=None,
                 roi_coords=self.layout.call_button,
                 raw_text=text,
                 error=f"Could not parse call amount from OCR text: {text!r}",
@@ -173,7 +171,7 @@ class PokerTableExtractor:
                 stage="call",
                 game_window_image=game_window_image,
                 roi_crop=call_image,
-                preprocessed_image=processed_img,
+                preprocessed_image=None,
                 roi_coords=self.layout.call_button,
                 raw_text=text,
                 error=f"Could not parse call chip value from token: {parts[1]!r}",
