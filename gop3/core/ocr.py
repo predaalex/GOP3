@@ -110,26 +110,26 @@ def format_chip_amount(value: Optional[int]) -> str:
 
     Console-only display helper; the underlying integer value is unchanged.
     Only shortens exact multiples so round numbers stay readable while
-    non-exact values print with space-separated thousands:
+    non-exact values print in full:
 
-        0          -> "0"
-        1000       -> "1k"
-        5000       -> "5k"
-        1001       -> "1 001"   (not an exact thousand)
-        1000000    -> "1M"
-        2000000    -> "2M"
-        1000001    -> "1 000 001" (not an exact million)
+        0        -> "0"
+        1000     -> "1k"
+        5000     -> "5k"
+        1001     -> "1001"   (not an exact thousand)
+        1000000  -> "1M"
+        2000000  -> "2M"
+        1000001  -> "1000001" (not an exact million)
         1000000000 -> "1B"
-        None       -> "N/A"
+        None     -> "N/A"
     """
     if value is None:
         return "N/A"
     if value == 0:
         return "0"
-    if abs(value) >= 1_000_000_000 and value % 1_000_000_000 == 0:
+    if value >= 1_000_000_000 and value % 1_000_000_000 == 0:
         return f"{value // 1_000_000_000}B"
-    if abs(value) >= 1_000_000 and value % 1_000_000 == 0:
+    if value >= 1_000_000 and value % 1_000_000 == 0:
         return f"{value // 1_000_000}M"
-    if abs(value) >= 1_000 and value % 1_000 == 0:
+    if value >= 1_000 and value % 1_000 == 0:
         return f"{value // 1_000}k"
-    return f"{value:_}".replace("_", " ")
+    return str(value)

@@ -6,33 +6,40 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2 as cv
+import numpy as np
 
-from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, PokerLayout
+from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, RESOURCES_DIR, Point, PokerLayout
 from gop3.core.capture import to_grayscale
 from gop3.core.errors import ErrorRecorder
 from gop3.core.ocr import parse_chip_amount, pick_best_detection
-from gop3.core.vision import extract_roi, match_template_score
+from gop3.core.vision import extract_roi, match_template_location, match_template_score
 from gop3.games.poker.card_classifier import classify_card_v2
 from gop3.games.poker.models import PokerTableState
 
 
 class PokerTableExtractor:
-    """Extracts pot, call, hero stack, cards, and active opponents from a table frame."""
+    """
+    Extracts pot, call, hero stack, cards, and active opponents from a table frame.
+    Extracts action buttons (fold, check, call, raise, etc.)
+    """
 
     def __init__(
         self,
         layout: PokerLayout | None = None,
         cards_dir: Path = CARDS_V2_DIR,
         player_detection_dir: Path = PLAYER_DETECTION_DIR,
+        resources_dir: Path = RESOURCES_DIR,
         error_recorder: ErrorRecorder | None = None,
         debug: bool = False,
     ) -> None:
         self.layout = layout or PokerLayout()
         self.cards_dir = Path(cards_dir)
         self.player_detection_dir = Path(player_detection_dir)
+        self.resources_dir = Path(resources_dir)
         self.error_recorder = error_recorder or ErrorRecorder()
         self.debug = debug
         self._reader = None
+        self._templates: Dict[str, np.ndarray] = {}
 
     @property
     def reader(self):
@@ -246,3 +253,146 @@ class PokerTableExtractor:
         values.board = board
         values.opponents = opponents
         return values
+
+    def _template(self, filename: str) -> Optional[np.ndarray]:
+        if filename not in self._templates:
+            path = self.resources_dir / filename
+            img = cv.imread(str(path), cv.IMREAD_GRAYSCALE)
+            if img is None:
+                if self.debug:
+                    print(f"[WARN] Poker template not found: {path}")
+                self._templates[filename] = None
+            else:
+                self._templates[filename] = img
+        return self._templates[filename]
+
+    def _find_button(
+        self,
+        game_window_image: np.ndarray,
+        template_filename: str,
+        threshold: float = 0.7,
+        offset: int = 15,
+    ) -> Optional[Point]:
+        """Template-match a button on screen. Returns center point or None."""
+        gray = to_grayscale(game_window_image)
+        template = self._template(template_filename)
+        if template is None:
+            return None
+        if match_template_score(gray, template) > threshold:
+            top_left = match_template_location(gray, template)
+            return (top_left[0] + offset, top_left[1] + offset)
+        return None
+
+    def find_fold_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_fold_button.png", threshold)
+
+    def find_check_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_check_button.png", threshold)
+
+    def find_call_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_call_button.png", threshold)
+
+    def find_all_in_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_all_in_button.png", threshold)
+
+    def find_call_all_in_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_call_all_in_button.png", threshold)
+
+    def find_bet_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_bet_button.png", threshold)
+
+    def find_confirm_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        return self._find_button(game_window_image, "poker_confirm_button.png", threshold)
+
+    def find_raise_12_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        """Raise 1/2 pot button."""
+        return self._find_button(game_window_image, "poker_raise_12.png", threshold)
+
+    def find_raise_34_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        """Raise 3/4 pot button."""
+        return self._find_button(game_window_image, "poker_raise_34.png", threshold)
+
+    def _find_button_multi(
+        self,
+        game_window_image: np.ndarray,
+        template_filenames: list[str],
+        threshold: float = 0.7,
+        offset: int = 15,
+    ) -> Optional[Point]:
+        """Template-match multiple templates, return the best scoring result.
+
+        Returns the point of the highest-scoring template match above threshold,
+        or None if none match.
+        """
+        gray = to_grayscale(game_window_image)
+        best_point: Optional[Point] = None
+        best_score = threshold
+
+        for filename in template_filenames:
+            template = self._template(filename)
+            if template is None:
+                continue
+            score = match_template_score(gray, template)
+            if score > best_score:
+                top_left = match_template_location(gray, template)
+                best_point = (top_left[0] + offset, top_left[1] + offset)
+                best_score = score
+
+        return best_point
+
+    def find_raise_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        """Generic raise button (opens custom raise input).
+
+        Tries both raise button template versions and picks the one with
+        the best match score, since GOP3 may render the button differently
+        depending on game state.
+        """
+        return self._find_button_multi(
+            game_window_image,
+            ["poker_raise_button.png", "poker_raise_button_v2.png"],
+            threshold,
+        )
+
+    def find_raise_all_in_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        """Raise all-in button."""
+        return self._find_button(game_window_image, "poker_raise_all_in_button.png", threshold)
+
+    def find_raise_pot_button(
+            self, game_window_image: np.ndarray,
+            threshold: float = 0.7
+        ) -> Optional[Point]:
+        """Raise pot-sized button."""
+        return self._find_button(game_window_image, "poker_raise_pot_button.png", threshold)
