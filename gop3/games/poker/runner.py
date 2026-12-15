@@ -63,11 +63,11 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
                 continue_prob_fn=lambda r: conservative_continue_prob(r, state.opponents),
             )
 
-            print(f"EV(call/check) = {result['ev_call']:.2f}")
+            print(f"EV(call/check) = {format_chip_amount(result['ev_call'])}")
             if result["best_action"] == "raise":
-                print(f"Best: RAISE {result['amount']} | EV = {result['ev']:.2f}")
+                print(f"Best: RAISE {result['amount']} | EV = {format_chip_amount(result['ev'])}")
             else:
-                print(f"Best: {result['best_action'].upper()} | EV = {result['ev']:.2f}")
+                print(f"Best: {result['best_action'].upper()} | EV = {format_chip_amount(result['ev'])}")
             print("------------------------")
         elif key == ord("q"):
             cv.destroyAllWindows()
