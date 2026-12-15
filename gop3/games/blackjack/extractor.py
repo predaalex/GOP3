@@ -11,6 +11,7 @@ import numpy as np
 from gop3.config import BlackjackLayout, Point, Rect, RESOURCES_DIR
 from gop3.core.capture import to_grayscale
 from gop3.core.errors import ErrorRecorder
+from gop3.core.ocr import pick_best_detection
 from gop3.core.vision import extract_roi, match_template_location, match_template_score
 
 
@@ -64,7 +65,11 @@ class BlackjackExtractor:
     def read_value_crop(
         self, roi_crop: np.ndarray, fx: int = 3
     ) -> Tuple[str, np.ndarray]:
-        """Upscale a card-value crop and read digits/'/' via EasyOCR."""
+        """Upscale a card-value crop and read digits/'/' via EasyOCR.
+
+        Picks the longest detection that is a valid card-total string so OCR
+        fragments or garbage never shadow a good read.
+        """
         processed_img = cv.resize(
             roi_crop, None, fx=fx, fy=fx, interpolation=cv.INTER_CUBIC
         )
@@ -76,7 +81,11 @@ class BlackjackExtractor:
                 text_threshold=0.3,
             )
         ]
-        raw_text = results[0] if results else ""
+
+        def _valid_card_det(det: str) -> bool:
+            return is_valid_card_value_text(fix_extracted_cards_value(det))
+
+        raw_text = pick_best_detection(results, validator=_valid_card_det)
         return raw_text, processed_img
 
     def _parse_valid_total(self, fixed: str) -> Optional[Tuple[int, bool]]:

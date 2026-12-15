@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import cv2 as cv
 import numpy as np
@@ -86,3 +86,20 @@ def parse_chip_amount(number_string: str) -> Optional[int]:
         return int(cleaned)
     except (ValueError, TypeError):
         return None
+
+
+def pick_best_detection(
+    detections: List[str], validator: Optional[Callable[[str], bool]] = None
+) -> str:
+    """Return the longest detection that passes `validator` (if provided).
+
+    `validator` is a callable taking a detection string and returning bool.
+    Falls back to the longest detection overall when no validator is given,
+    or to ``""`` when nothing is usable.
+    """
+    if not detections:
+        return ""
+    if validator is None:
+        return max(detections, key=len)
+    valid = [d for d in detections if validator(d)]
+    return max(valid, key=len) if valid else ""

@@ -10,7 +10,7 @@ import cv2 as cv
 from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, PokerLayout
 from gop3.core.capture import to_grayscale
 from gop3.core.errors import ErrorRecorder
-from gop3.core.ocr import parse_chip_amount
+from gop3.core.ocr import parse_chip_amount, pick_best_detection
 from gop3.core.vision import extract_roi, match_template_score
 from gop3.games.poker.card_classifier import classify_card_v2
 from gop3.games.poker.models import PokerTableState
@@ -36,11 +36,11 @@ class PokerTableExtractor:
 
     @property
     def reader(self):
-        """Lazily initialize EasyOCR (CPU, headless-safe) for OCR fallbacks."""
+        """Lazily initialize EasyOCR on GPU for OCR fallbacks (NVIDIA GPU)."""
         if self._reader is None:
             import easyocr
 
-            self._reader = easyocr.Reader(["en"], gpu=False)
+            self._reader = easyocr.Reader(["en"], gpu=True)
         return self._reader
 
     def _record_error(
@@ -75,17 +75,15 @@ class PokerTableExtractor:
             cv.imshow("pot_image", pot_image)
 
         up = cv.resize(pot_image, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
-        results = self.reader.readtext(up, text_threshold=0.3)
+        # allowlist includes M/K/B suffixes so "1M" -> 1,000,000 parses correctly
+        results = self.reader.readtext(
+            up, allowlist="0123456789,./BMKbmk", text_threshold=0.3
+        )
         detections = [item[1] for item in results]
-        text = " ".join(detections) if detections else ""
-        pot_value = parse_chip_amount(text)
-        if pot_value is None:
-            # try individual detections in case the joined string has noise
-            for det in detections:
-                pot_value = parse_chip_amount(det)
-                if pot_value is not None:
-                    text = det
-                    break
+        # take the longest parseable detection so short garbage doesn't win
+        text = pick_best_detection(detections, validator=lambda d: parse_chip_amount(d) is not None)
+        pot_value = parse_chip_amount(text) if text else None
+
         if pot_value is None:
             self._record_error(
                 stage="pot",
@@ -111,19 +109,16 @@ class PokerTableExtractor:
         # parseable detection so short garbage ("39,0") doesn't win.
         wide = gray[720:770, 860:1040]
         up = cv.resize(wide, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
-        candidates = []
-        for item in self.reader.readtext(
-            up, allowlist="0123456789,.", text_threshold=0.3
-        ):
-            candidate = parse_chip_amount(item[1])
-            if candidate is not None:
-                candidates.append((len(item[1]), candidate, item[1]))
-        if candidates:
-            candidates.sort(key=lambda c: c[0], reverse=True)
-            _, my_money, text = candidates[0]
-        else:
-            my_money = None
-            text = ""
+        detections = [
+            item[1]
+            for item in self.reader.readtext(
+                up, allowlist="0123456789,.", text_threshold=0.3
+            )
+        ]
+        text = pick_best_detection(
+            detections, validator=lambda d: parse_chip_amount(d) is not None
+        )
+        my_money = parse_chip_amount(text) if text else None
 
         if my_money is None:
             self._record_error(
@@ -144,13 +139,22 @@ class PokerTableExtractor:
 
         up = cv.resize(call_image, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
         results = self.reader.readtext(up, text_threshold=0.3)
-        text = " ".join(item[1] for item in results) if results else ""
+        detections = [item[1] for item in results]
+        text = " ".join(detections) if detections else ""
 
-        if "CALL ANY" in text or "CHECK" in text:
+        upper = text.upper()
+        if "CALL ANY" in upper or "CHECK" in upper:
             return 0, text
-        if "ALL IN" in text:
+        if "ALL IN" in upper:
             my_money, _ = self.extract_my_money(game_window_image)
             return my_money, text
+
+        # pick the longest parseable chip amount so garbage doesn't win
+        best = pick_best_detection(
+            detections, validator=lambda d: parse_chip_amount(d) is not None
+        )
+        if best:
+            return parse_chip_amount(best), best
 
         parts = text.split(" ")
         if len(parts) < 2:
