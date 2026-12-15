@@ -61,9 +61,13 @@ class BlackjackExtractor:
             self._templates[filename] = img
         return self._templates[filename]
 
-    def read_value_crop(self, roi_crop: np.ndarray) -> Tuple[str, np.ndarray]:
+    def read_value_crop(
+        self, roi_crop: np.ndarray, fx: int = 3
+    ) -> Tuple[str, np.ndarray]:
         """Upscale a card-value crop and read digits/'/' via EasyOCR."""
-        processed_img = cv.resize(roi_crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        processed_img = cv.resize(
+            roi_crop, None, fx=fx, fy=fx, interpolation=cv.INTER_CUBIC
+        )
         results = [
             item[1]
             for item in self.reader.readtext(
@@ -75,6 +79,58 @@ class BlackjackExtractor:
         raw_text = results[0] if results else ""
         return raw_text, processed_img
 
+    def _parse_valid_total(self, fixed: str) -> Optional[Tuple[int, bool]]:
+        """Return (numeric_val, is_soft) if `fixed` is a valid card-total string."""
+        if not is_valid_card_value_text(fixed):
+            return None
+        is_soft = fixed.count("/") == 1
+        numeric_str = fixed.split("/", 1)[1] if is_soft else fixed
+        return int(numeric_str), is_soft
+
+    def _card_sum_fallback(self, game_window_image: np.ndarray) -> Optional[Tuple[int, int]]:
+        """Sum readable card ranks in the player-cards area when value OCR is a fragment.
+
+        Used as a last resort for busted hands whose total is not printed anywhere
+        on screen (e.g. a 9-K-7 bust reads as fragments). Only consulted when the
+        value-ROI OCR yields nothing usable.
+
+        Returns (total, rank_char_count). A detection only contributes when every
+        character is a recognizable rank, which keeps UI garbage (e.g. "Juuuu") from
+        corrupting the sum.
+        """
+        gray = to_grayscale(game_window_image)
+        crop = gray[520:620, 700:950]
+        up = cv.resize(crop, None, fx=6, fy=6, interpolation=cv.INTER_CUBIC)
+        results = self.reader.readtext(up, text_threshold=0.2)
+
+        rank_values = {
+            "A": 11,
+            "2": 2,
+            "3": 3,
+            "4": 4,
+            "5": 5,
+            "6": 6,
+            "7": 7,
+            "8": 8,
+            "9": 9,
+            "T": 10,
+            "J": 10,
+            "Q": 10,
+            "K": 10,
+        }
+        total = 0
+        count = 0
+        for _, text, _ in results:
+            upper = text.upper()
+            if not upper or any(ch not in rank_values for ch in upper):
+                continue  # skip non-pure detections (UI garbage, symbols, etc.)
+            for ch in upper:
+                total += rank_values[ch]
+                count += 1
+        if count == 0:
+            return None
+        return total, count
+
     def extract_total(
         self,
         game_window_image: np.ndarray,
@@ -83,18 +139,68 @@ class BlackjackExtractor:
         min_value: Optional[int] = None,
         max_value: Optional[int] = None,
     ) -> Tuple[int, bool]:
-        """Extract (numeric_total, is_soft) from a card-value ROI, recording errors on failure."""
+        """Extract (numeric_total, is_soft) from a card-value ROI, recording errors on failure.
+
+        Tries the value ROI at 3x magnification first, then 6x if that fails. For
+        the player hand, a card-rank sum fallback is used as a last resort when the
+        printed total is missing (e.g. a busted hand whose total never appears on
+        screen).
+        """
         if min_value is None:
             min_value = 2
         if max_value is None:
-            max_value = 11 if stage == "dealer_card" else 21
+            max_value = 11 if stage == "dealer_card" else 31
 
         gray = to_grayscale(game_window_image)
         roi_crop = extract_roi(gray, roi_coords)
-        raw_text, processed_img = self.read_value_crop(roi_crop)
-        fixed = fix_extracted_cards_value(raw_text)
 
-        if not is_valid_card_value_text(fixed):
+        def _try(val_text: str) -> Optional[Tuple[int, bool, str, str, np.ndarray]]:
+            fixed_v = fix_extracted_cards_value(val_text)
+            parsed = self._parse_valid_total(fixed_v)
+            if parsed is None:
+                return None
+            numeric_val, is_soft = parsed
+            if not (min_value <= numeric_val <= max_value):
+                return None
+            return numeric_val, is_soft, fixed_v, val_text, processed_img
+
+        raw_text, processed_img = self.read_value_crop(roi_crop, fx=3)
+        result = _try(raw_text)
+        if result is None:
+            raw_text_hi, processed_hi = self.read_value_crop(roi_crop, fx=6)
+            result = _try(raw_text_hi)
+            if result is not None:
+                raw_text, processed_img = raw_text_hi, processed_hi
+
+        if result is None and stage == "player_card":
+            card_sum = self._card_sum_fallback(game_window_image)
+            if card_sum is not None:
+                total, count = card_sum
+                if count >= 2 and min_value <= total <= max_value:
+                    return total, False
+
+        # Conservative override: a lone single-digit, non-soft player read is
+        # usually an OCR fragment when the real total is a multi-card bust that
+        # is never printed (e.g. a 9-K-7 hand reads as "2"). Trust the card-rank
+        # sum only when it is a clean, multi-card total >= 12 that differs.
+        if (
+            result is not None
+            and stage == "player_card"
+            and not result[1]
+            and len(str(result[0])) == 1
+        ):
+            card_sum = self._card_sum_fallback(game_window_image)
+            if card_sum is not None:
+                total, count = card_sum
+                if (
+                    count >= 2
+                    and 12 <= total <= max_value
+                    and total != result[0]
+                ):
+                    return total, False
+
+        if result is None:
+            fixed = fix_extracted_cards_value(raw_text)
             self.error_recorder.record(
                 category="blackjack",
                 stage=stage,
@@ -107,29 +213,7 @@ class BlackjackExtractor:
             )
             raise ValueError(f"Could not parse Blackjack {stage} value: {fixed!r}")
 
-        is_soft = fixed.count("/") == 1
-        numeric_str = fixed.split("/", 1)[1] if is_soft else fixed
-        numeric_val = int(numeric_str)
-
-        if not (min_value <= numeric_val <= max_value):
-            self.error_recorder.record(
-                category="blackjack",
-                stage=stage,
-                game_window_image=game_window_image,
-                roi_crop=roi_crop,
-                preprocessed_image=processed_img,
-                roi_coords=roi_coords,
-                raw_text=raw_text,
-                error=(
-                    f"Blackjack {stage} value {numeric_val} out of valid range "
-                    f"[{min_value}, {max_value}] (raw={raw_text!r})"
-                ),
-                extra={"parsed_value": numeric_val, "min_value": min_value, "max_value": max_value},
-            )
-            raise ValueError(
-                f"Blackjack {stage} value {numeric_val} out of valid range [{min_value}, {max_value}]"
-            )
-
+        numeric_val, is_soft, fixed, raw_text, _ = result
         return numeric_val, is_soft
 
     def has_hit_button(self, game_window_image: np.ndarray, threshold: float = 0.9) -> bool:

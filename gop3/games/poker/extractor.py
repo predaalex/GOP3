@@ -33,6 +33,16 @@ class PokerTableExtractor:
         self.player_detection_dir = Path(player_detection_dir)
         self.error_recorder = error_recorder or ErrorRecorder()
         self.debug = debug
+        self._reader = None
+
+    @property
+    def reader(self):
+        """Lazily initialize EasyOCR (CPU, headless-safe) for OCR fallbacks."""
+        if self._reader is None:
+            import easyocr
+
+            self._reader = easyocr.Reader(["en"], gpu=False)
+        return self._reader
 
     def _record_error(
         self,
@@ -101,6 +111,23 @@ class PokerTableExtractor:
             masked_img, thresh_function=cv.THRESH_BINARY_INV
         )
         my_money = parse_chip_amount(text)
+        if my_money is None:
+            # EasyOCR fallback on a wider region that captures the full stack string
+            # (the tight my_money ROI can clip leading digits). Take the longest
+            # parseable detection so short garbage ("39,0") doesn't win.
+            wide = gray[720:770, 860:1040]
+            up = cv.resize(wide, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+            candidates = []
+            for item in self.reader.readtext(
+                up, allowlist="0123456789,.", text_threshold=0.3
+            ):
+                candidate = parse_chip_amount(item[1])
+                if candidate is not None:
+                    candidates.append((len(item[1]), candidate, item[1]))
+            if candidates:
+                candidates.sort(key=lambda c: c[0], reverse=True)
+                _, my_money, text = candidates[0]
+
         if my_money is None:
             self._record_error(
                 stage="my_money",

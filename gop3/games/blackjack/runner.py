@@ -219,7 +219,7 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
     """
     cfg = config or AppConfig()
     layout = cfg.blackjack
-    game_window = find_game_window(title=cfg.window_title, size=cfg.window_size, index=2)
+    game_window = find_game_window(title=cfg.window_title, size=cfg.window_size, index=1)
     recorder = ErrorRecorder()
     extractor = BlackjackExtractor(layout=layout, error_recorder=recorder)
     recent_snapshots: Deque[Dict[str, Any]] = deque(maxlen=5)
@@ -355,7 +355,7 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
             _log(exc)
             left_click(game_window, layout.stand_button)
 
-        # move_to_window_corner(game_window)
+        move_to_window_corner(game_window)
         for _ in range(15):
             if hotkey_event.is_set():
                 hotkey_event.clear()
