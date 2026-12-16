@@ -203,7 +203,7 @@ class PokerTableExtractor:
         for coords in self.layout.opponents_cards:
             possible_cards = extract_roi(gray, coords)
             for template in templates:
-                if match_template_score(template, possible_cards) > threshold:
+                if match_template_score(possible_cards, template) > threshold:
                     players_number += 1
                     break
         return players_number
