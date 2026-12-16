@@ -66,24 +66,40 @@ def image_to_text(
 def parse_chip_amount(number_string: str) -> Optional[int]:
     """Parse chip strings like '40,000', '10.6M', '1.5B', or '500K' into an integer.
 
+    Poker chip amounts are whole chips, so both ``,`` and ``.`` are treated as
+    thousands separators. EasyOCR frequently confuses the two (e.g. ``3,051.478``
+    or ``57.728``), so stripping either separator recovers the intended integer.
+    Magnitude suffixes (M/K/B) keep a genuine decimal point, e.g. ``10.6M`` -> 10,600,000.
+
     Returns None if the string cannot be parsed cleanly.
     """
     if not number_string:
         return None
 
-    cleaned = number_string.strip().replace(",", "")
+    cleaned = number_string.strip()
     if not cleaned:
         return None
 
+    upper = cleaned.upper()
+    multiplier = 1
+    num_part = upper
+    for suffix, mult in (("M", 1_000_000), ("B", 1_000_000_000), ("K", 1_000)):
+        if upper.endswith(suffix):
+            multiplier = mult
+            num_part = upper[: -len(suffix)]
+            break
+
     try:
-        upper = cleaned.upper()
-        if "M" in upper:
-            return int(float(upper.replace("M", "")) * 1_000_000)
-        if "B" in upper:
-            return int(float(upper.replace("B", "")) * 1_000_000_000)
-        if "K" in upper:
-            return int(float(upper.replace("K", "")) * 1_000)
-        return int(cleaned)
+        if multiplier != 1:
+            # Genuine decimal for magnitude suffixes (e.g. "10.6", "1.5").
+            # Commas here are thousands separators; drop them before float().
+            numeric = float(num_part.replace(",", ""))
+            return int(numeric * multiplier)
+        # Whole chip amount: treat "," and "." as thousands separators.
+        digits_only = num_part.replace(",", "").replace(".", "")
+        if not digits_only or not digits_only.isdigit():
+            return None
+        return int(digits_only)
     except (ValueError, TypeError):
         return None
 
