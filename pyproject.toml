@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gop3"
+version = "0.2.0"
+description = "Governor of Poker 3 CV/OCR bot, Monte Carlo evaluator, and automated testing framework."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "opencv-python",
+    "numpy",
+    "pillow",
+    "pytesseract",
+    "easyocr",
+    "phevaluator",
+    "pygetwindow",
+    "pydirectinput",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+include = ["gop3*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
