@@ -11,7 +11,7 @@ import numpy as np
 from gop3.config import CARDS_V2_DIR, PLAYER_DETECTION_DIR, RESOURCES_DIR, Point, PokerLayout
 from gop3.core.capture import to_grayscale
 from gop3.core.errors import ErrorRecorder
-from gop3.core.ocr import parse_chip_amount, pick_best_detection
+from gop3.core.ocr import parse_chip_amount, pick_best_detection, preprocess_for_easyocr
 from gop3.core.vision import extract_roi, match_template_location, match_template_score
 from gop3.games.poker.card_classifier import classify_card_v2
 from gop3.games.poker.models import PokerTableState
@@ -112,10 +112,13 @@ class PokerTableExtractor:
             cv.imshow("my_money", my_money_img)
 
         # EasyOCR on a wider region that captures the full stack string
-        # (the tight my_money ROI can clip leading digits). Take the longest
-        # parseable detection so short garbage ("39,0") doesn't win.
+        # (the tight my_money ROI can clip leading digits). Threshold first
+        # so EasyOCR sees clean high-contrast text and doesn't hallucinate
+        # extra digits (e.g. reading "653,684" instead of "53,684").
+        # Take the longest parseable detection so short garbage ("39,0")
+        # doesn't win.
         wide = gray[720:770, 860:1040]
-        up = cv.resize(wide, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        up = cv.resize(preprocess_for_easyocr(wide, min_val=200), None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
         detections = [
             item[1]
             for item in self.reader.readtext(

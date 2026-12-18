@@ -104,6 +104,23 @@ def parse_chip_amount(number_string: str) -> Optional[int]:
         return None
 
 
+def preprocess_for_easyocr(
+    image: np.ndarray,
+    min_val: int = 230,
+    max_val: int = 255,
+) -> np.ndarray:
+    """Threshold the image so EasyOCR sees clean high-contrast text.
+
+    Poker table chip values are white text on a dark background.
+    THRESH_BINARY_INV turns them into black text on white, which EasyOCR
+    reads more reliably. This removes stray pixels and anti-aliasing that
+    can cause EasyOCR to hallucinate extra digits (e.g. ``653,684`` instead
+    of ``53,684``).
+    """
+    _, thresh_img = cv.threshold(image, min_val, max_val, cv.THRESH_BINARY_INV)
+    return thresh_img
+
+
 def pick_best_detection(
     detections: List[str], validator: Optional[Callable[[str], bool]] = None
 ) -> str:
