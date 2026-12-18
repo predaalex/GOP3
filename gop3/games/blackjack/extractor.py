@@ -231,7 +231,11 @@ class BlackjackExtractor:
 
     def has_split_button(self, game_window_image: np.ndarray, threshold: float = 0.9) -> bool:
         gray = to_grayscale(game_window_image)
-        return match_template_score(gray, self._template("bj_split_button.png")) > threshold
+        templates = ["bj_split_button1.png", "bj_split_button2.png"]
+        return max(
+            match_template_score(gray, self._template(template))
+            for template in templates
+        ) > threshold
 
     def has_double_button(self, game_window_image: np.ndarray, threshold: float = 0.9) -> bool:
         gray = to_grayscale(game_window_image)

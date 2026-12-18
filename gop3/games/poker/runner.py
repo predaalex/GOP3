@@ -6,30 +6,137 @@ Automatically plays GOP3 poker by detecting when it is the player's turn
 
 from __future__ import annotations
 
+import threading
 import time
+from collections import deque
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Callable, Deque, Dict, Optional
 
 import cv2 as cv
 
-from gop3.config import AppConfig
+from gop3.config import AppConfig, ERRORS_DIR
 from gop3.core.capture import find_game_window, grab_window_bgr
 from gop3.core.errors import ErrorRecorder
+from gop3.core.input import VK_F9, is_key_pressed, left_click, move_to_window_corner
 from gop3.games.poker import simulation
 from gop3.games.poker.extractor import PokerTableExtractor
 from gop3.games.poker.strategy import conservative_continue_prob, decide_action_pro
-from gop3.core.input import left_click, move_to_window_corner
 from gop3.core.ocr import format_chip_amount
 from gop3.games.poker.action_executor import translate_strategy_to_game_action
 
 LOOP_SLEEP_SECONDS = 0.3
+MAX_SNAPSHOTS = 9
 
 
-def run(config: AppConfig | None = None, debug: bool = False) -> None:
+def _save_example_frame(
+    game_image,
+    hand,
+    board,
+    opponents,
+    my_money,
+    pot,
+    call_amount,
+    decision,
+    base_dir: Path = ERRORS_DIR / "poker_examples",
+) -> Path:
+    """Save a full-window screenshot named for easy review/promotion to test fixtures."""
+    now = datetime.now()
+    day_dir = base_dir / now.strftime("%Y-%m-%d")
+    day_dir.mkdir(parents=True, exist_ok=True)
+    hand_str = "-".join(hand) if hand else "unknown"
+    filename = f"{hand_str}__{now.strftime('%H%M%S_%f')}_{decision}.png"
+    target = day_dir / filename
+    cv.imwrite(str(target), game_image)
+    return target
+
+
+def _save_manual_snapshot(
+    recorder: ErrorRecorder,
+    snapshots: Deque[Dict[str, Any]],
+    fallback_window=None,
+) -> Optional[Path]:
+    """Persist current window + rolling buffer of recent decision frames via ErrorRecorder."""
+    current_img = grab_window_bgr(fallback_window) if fallback_window is not None else None
+    history = list(snapshots)
+
+    if current_img is None and not history:
+        return None
+
+    primary_img = current_img if current_img is not None else history[-1]["game_image"]
+    bundle_dir = recorder.record(
+        category="poker_manual",
+        stage="manual_capture",
+        game_window_image=primary_img,
+        extra={
+            "has_current_window": current_img is not None,
+            "count": len(history),
+            "frames": [
+                {
+                    "index": idx,
+                    "hand": snap["hand"],
+                    "board": snap["board"],
+                    "opponents": snap["opponents"],
+                    "my_money": snap["my_money"],
+                    "pot": snap["pot"],
+                    "call_amount": snap["call_amount"],
+                    "decision": snap["decision"],
+                    "captured_at": snap["captured_at"],
+                }
+                for idx, snap in enumerate(history)
+            ],
+        },
+    )
+    for idx, snap in enumerate(history):
+        hand_str = "-".join(snap["hand"]) if snap["hand"] else "unknown"
+        fname = f"frame_{idx:02d}_{hand_str}__{snap['decision']}.png"
+        cv.imwrite(str(bundle_dir / fname), snap["game_image"])
+    return bundle_dir
+
+
+def _start_hotkey_listener(on_hotkey: Callable[[], None], vk_code: int = VK_F9) -> threading.Event:
+    """Watch for global F9 presses in a background thread so taps during OCR are never missed."""
+    stop_event = threading.Event()
+
+    def _watch() -> None:
+        was_down = is_key_pressed(vk_code)
+        while not stop_event.is_set():
+            is_down = is_key_pressed(vk_code)
+            if is_down and not was_down:
+                on_hotkey()
+            was_down = is_down
+            time.sleep(0.05)
+
+    thread = threading.Thread(target=_watch, daemon=True)
+    thread.start()
+    return stop_event
+
+
+def _sleep_with_hotkey(
+    seconds: float,
+    on_hotkey: Callable[[], None],
+    vk_code: int = VK_F9,
+) -> None:
+    """Sleep in short intervals while listening for a global save hotkey."""
+    deadline = time.monotonic() + seconds
+    was_down = is_key_pressed(vk_code)
+    while time.monotonic() < deadline:
+        is_down = is_key_pressed(vk_code)
+        if is_down and not was_down:
+            on_hotkey()
+        was_down = is_down
+        time.sleep(0.1)
+
+
+def run(config: AppConfig | None = None, debug: bool = False, save_examples: bool = False) -> None:
     """Attach to the GOP3 window and play poker automatically.
 
     Scans for the fold button each loop iteration. When it is visible,
     it is the player's turn — extract table state, compute the best EV
     action, and execute it on screen.
+
+    Press F9 at any time to save the last `MAX_SNAPSHOTS` decision frames +
+    current window to `errors/poker_manual/`.
     """
     cfg = config or AppConfig()
     game_window = find_game_window(title=cfg.window_title, size=cfg.window_size)
@@ -38,17 +145,34 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
         error_recorder=ErrorRecorder(),
         debug=debug,
     )
+    recorder = ErrorRecorder()
+    recent_snapshots: Deque[Dict[str, Any]] = deque(maxlen=MAX_SNAPSHOTS)
 
     print("Poker bot started. Scanning for your turn...")
+    print(f"Press F9 anytime to save the last {MAX_SNAPSHOTS} decision frames.")
+    if save_examples:
+        print("Auto-saving every decision frame to errors/poker_examples/.")
+
+    def _handle_save_hotkey() -> None:
+        saved = _save_manual_snapshot(recorder, recent_snapshots, fallback_window=game_window)
+        if saved is not None:
+            print(f"[SAVED] Manual snapshot ({len(recent_snapshots)} buffered + current) -> {saved}")
+
+    hotkey_event = threading.Event()
+    _start_hotkey_listener(hotkey_event.set)
 
     while True:
+        if hotkey_event.is_set():
+            hotkey_event.clear()
+            _handle_save_hotkey()
+
         game_image = grab_window_bgr(game_window)
 
         # Detect "my turn" by checking if the fold button is visible.
         fold_point = extractor.find_fold_button(game_image)
         if fold_point is None:
-            # Not our turn — wait and poll again.
-            time.sleep(LOOP_SLEEP_SECONDS)
+            # Not our turn — wait and poll again (still listening for hotkey).
+            _sleep_with_hotkey(LOOP_SLEEP_SECONDS, _handle_save_hotkey)
             continue
 
         # --- It's our turn. Extract table state. ---
@@ -69,7 +193,7 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
 
         if state.pot is None or state.call_amount is None:
             print("Skipping EV decision because pot or call failed to parse (error saved).")
-            time.sleep(LOOP_SLEEP_SECONDS)
+            _sleep_with_hotkey(LOOP_SLEEP_SECONDS, _handle_save_hotkey)
             continue
 
         result = decide_action_pro(
@@ -108,7 +232,34 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
             opp_stack=None,
         )
 
-        print(f"Action: {game_action.action.value.upper()} | {game_action.description}")
+        decision = game_action.action.value
+        print(f"Action: {decision.upper()} | {game_action.description}")
+
+        # Record the decision frame so an F9 manual capture can replay it.
+        recent_snapshots.append(
+            {
+                "game_image": game_image,
+                "hand": list(state.hand),
+                "board": list(state.board),
+                "opponents": state.opponents,
+                "my_money": my_money,
+                "pot": state.pot,
+                "call_amount": state.call_amount,
+                "decision": decision,
+                "captured_at": datetime.now().isoformat(timespec="seconds"),
+            }
+        )
+        if save_examples:
+            _save_example_frame(
+                game_image,
+                state.hand,
+                state.board,
+                state.opponents,
+                my_money,
+                state.pot,
+                state.call_amount,
+                decision,
+            )
 
         # --- Execute the action on screen via template matching ---
         # Simplified flow: bet and raise buttons do the same thing,
@@ -166,9 +317,8 @@ def run(config: AppConfig | None = None, debug: bool = False) -> None:
             print(f"  [FAILED] Could not complete {action_val} [{preset}]")
         print("------------------------")
 
-        # Small delay after acting so the UI can update before next poll.
-        time.sleep(LOOP_SLEEP_SECONDS)
         move_to_window_corner(game_window)
+        _sleep_with_hotkey(LOOP_SLEEP_SECONDS, _handle_save_hotkey)
         
 
 
