@@ -1,0 +1,122 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 40000,
+  "pot": 1200,
+  "call_amount": 800,
+  "hand": [
+    "Ah",
+    "Kd"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": null,
+  "hero_position": null,
+  "opponents": 3,
+  "inferred_bb": 800,
+  "occupied_seats": [
+    0,
+    1,
+    2
+  ],
+  "active_seats": [
+    0,
+    1,
+    2
+  ],
+  "seat_actions": {},
+  "seat_stacks": {
+    "0": 249811,
+    "1": 39600,
+    "2": 150546
+  },
+  "seat_bets": {
+    "1": 400,
+    "2": 800
+  },
+  "visible_buttons": [
+    "bet",
+    "call",
+    "confirm",
+    "fold",
+    "raise_12",
+    "settings"
+  ],
+  "decision": {
+    "status": "acted",
+    "hand_id": 4,
+    "turn_index": 10,
+    "validation_errors": [],
+    "mode": "cash_5max",
+    "street": "PREFLOP",
+    "position": "UNKNOWN",
+    "players_behind": 3,
+    "hand": [
+      "Ah",
+      "Kd"
+    ],
+    "canonical_hand": "AKo",
+    "board": [],
+    "hand_role": "air",
+    "board_wetness": 0.35,
+    "opponents": 3,
+    "pot": 1200,
+    "call_amount": 800,
+    "my_money": 40000,
+    "effective_stack": 40000,
+    "inferred_bb": 1600,
+    "spr": 19.6,
+    "equity_win": 0.363,
+    "equity_tie_share": 0.0092,
+    "equity_total": 0.3722,
+    "equity_method": "range_monte_carlo",
+    "realization_factor": 0.885,
+    "realized_equity": 0.3294,
+    "action": "raise",
+    "amount": 2000,
+    "raise_to": 2800,
+    "preset": "pot",
+    "ev": 731.25,
+    "ev_check_or_call": -141.22,
+    "preset_evs": {
+      "fold": 0.0,
+      "call": -141.22,
+      "half_pot": 708.77,
+      "pot": 731.25
+    },
+    "opponent_ranges": [
+      "top_90.4pct",
+      "top_88.2pct",
+      "top_88.2pct"
+    ],
+    "notes": [],
+    "description": "RAISE +2000 (to 2800) [pot] | EV=731",
+    "execution": {
+      "succeeded": true,
+      "verified_turn_complete": true,
+      "dry_run": false,
+      "clicks": [
+        [
+          "bet",
+          [
+            1250,
+            880
+          ]
+        ],
+        [
+          "raise_pot",
+          [
+            1187,
+            475
+          ]
+        ]
+      ],
+      "notes": ""
+    }
+  }
+}

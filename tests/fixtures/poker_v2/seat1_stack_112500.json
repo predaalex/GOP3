@@ -1,0 +1,115 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 125000,
+  "pot": 18750,
+  "call_amount": 12500,
+  "hand": [
+    "6d",
+    "8h"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 4,
+  "hero_position": "BTN",
+  "opponents": 2,
+  "inferred_bb": 12500,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    1,
+    3
+  ],
+  "seat_actions": {
+    "2": "FOLD"
+  },
+  "seat_stacks": {
+    "0": 0,
+    "1": 112500,
+    "2": 392441,
+    "3": 1765263
+  },
+  "seat_bets": {
+    "1": 12500,
+    "3": 6250
+  },
+  "visible_buttons": [
+    "bet",
+    "call",
+    "fold",
+    "settings"
+  ],
+  "decision": {
+    "status": "acted",
+    "hand_id": 2,
+    "turn_index": 5,
+    "validation_errors": [],
+    "mode": "cash_5max",
+    "street": "PREFLOP",
+    "position": "BTN",
+    "players_behind": 1,
+    "hand": [
+      "6d",
+      "8h"
+    ],
+    "canonical_hand": "86o",
+    "board": [],
+    "hand_role": "air",
+    "board_wetness": 0.35,
+    "opponents": 2,
+    "pot": 18750,
+    "call_amount": 12500,
+    "my_money": 125000,
+    "effective_stack": 125000,
+    "inferred_bb": 12500,
+    "spr": 3.6,
+    "equity_win": 0.2598,
+    "equity_tie_share": 0.0179,
+    "equity_total": 0.2777,
+    "equity_method": "range_monte_carlo",
+    "realization_factor": 0.895,
+    "realized_equity": 0.2486,
+    "action": "fold",
+    "amount": 0,
+    "raise_to": 0,
+    "preset": null,
+    "ev": 0.0,
+    "ev_check_or_call": -4731.68,
+    "preset_evs": {
+      "fold": 0.0,
+      "call": -4731.68
+    },
+    "opponent_ranges": [
+      "top_85.5pct",
+      "top_85.5pct"
+    ],
+    "notes": [
+      "preflop_limp_gate: top_pct=58.4% > rfi_cap=42.0%"
+    ],
+    "description": "FOLD vs 12500 | call_EV=-4732 <= 0 (eq=24.9% < odds=40.0%)",
+    "execution": {
+      "succeeded": true,
+      "verified_turn_complete": true,
+      "dry_run": false,
+      "clicks": [
+        [
+          "fold",
+          [
+            594,
+            875
+          ]
+        ]
+      ],
+      "notes": ""
+    }
+  }
+}
