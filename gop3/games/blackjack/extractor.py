@@ -229,6 +229,10 @@ class BlackjackExtractor:
         gray = to_grayscale(game_window_image)
         return match_template_score(gray, self._template("bj_hit_button.png")) > threshold
 
+    def has_stand_button(self, game_window_image: np.ndarray, threshold: float = 0.9) -> bool:
+        gray = to_grayscale(game_window_image)
+        return match_template_score(gray, self._template("bj_stand_button.png")) > threshold
+
     def has_split_button(self, game_window_image: np.ndarray, threshold: float = 0.9) -> bool:
         gray = to_grayscale(game_window_image)
         templates = ["bj_split_button1.png", "bj_split_button2.png"]
