@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Optional
 
 import numpy as np
+import pydirectinput
 
 from gop3.config import AppConfig, ERRORS_DIR
 from gop3.core.capture import find_game_window, grab_window_bgr
@@ -72,6 +73,7 @@ class PokerBotSessionV2:
         self.fixed_bb = fixed_bb
         self.grab_fn = grab_fn
         self._turn_counter = 0
+        self._failsafe_paused: bool = False
         self.last_turn_debug_dir: Optional[Path] = None
 
         self.logger = PokerV2Logger(
@@ -249,6 +251,7 @@ class PokerBotSessionV2:
                     current_wealth=wealth,
                     initial_frame=frame,
                 )
+                self._clear_failsafe_pause_if_needed()
                 self.last_stock_report = stock_rep
                 self._maybe_save_turn_debug(
                     frame,
@@ -270,6 +273,7 @@ class PokerBotSessionV2:
                 decision.game_action,
                 initial_frame=frame,
             )
+            self._clear_failsafe_pause_if_needed()
 
             if should_stock and (
                 self.dry_run or (exec_report.succeeded and exec_report.verified_turn_complete)
@@ -305,6 +309,13 @@ class PokerBotSessionV2:
             )
             return state, decision, exec_report
 
+        except pydirectinput.FailSafeException:
+            if not self._failsafe_paused:
+                self._failsafe_paused = True
+                self.logger.warning(
+                    "[FAILSAFE] Mouse cursor is at (0, 0) — clicks paused until mouse moves away (press Ctrl+C to stop)."
+                )
+            return None
         except Exception as exc:
             self.logger.error(f"[EXCEPTION] Unhandled error in turn step: {exc!r}")
             self.failure_capture.capture(
@@ -313,6 +324,11 @@ class PokerBotSessionV2:
                 game_window_image=frame,
             )
             return None
+
+    def _clear_failsafe_pause_if_needed(self) -> None:
+        if self._failsafe_paused:
+            self._failsafe_paused = False
+            self.logger.info("[FAILSAFE] Mouse moved away from (0, 0) — resuming clicks.")
 
     def close(self) -> None:
         self.hud.save()
@@ -429,7 +445,14 @@ def run_v2(
                 )
 
             if not dry_run:
-                move_to_window_corner(game_window)
+                try:
+                    move_to_window_corner(game_window)
+                except pydirectinput.FailSafeException:
+                    if not session._failsafe_paused:
+                        session._failsafe_paused = True
+                        session.logger.warning(
+                            "[FAILSAFE] Mouse cursor is at (0, 0) — clicks paused until mouse moves away (press Ctrl+C to stop)."
+                        )
             else:
                 time.sleep(1.2)
             _sleep_with_hotkey(LOOP_SLEEP_SECONDS, _handle_save_hotkey)

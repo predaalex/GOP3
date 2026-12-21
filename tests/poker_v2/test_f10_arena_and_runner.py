@@ -7,11 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import cv2 as cv
+import pydirectinput
 import pytest
 
 from gop3.config import PROJECT_ROOT
+from gop3.core.input import move_to_window_corner
 from gop3.games.poker.action_executor import PokerAction
 from gop3.games.poker.v2.arena import run_duplicate_arena_benchmark
+from gop3.games.poker.v2.executor_v2 import ExecutionReport
 from gop3.games.poker.v2.ocr_v2 import PokerOCRV2
 from gop3.games.poker.v2.replay_fixtures import replay_fixtures
 from gop3.games.poker.v2.runner_v2 import PokerBotSessionV2
@@ -153,3 +156,69 @@ def test_debug_turns_saves_annotated_preview_and_decision_in_log_folder(
         assert len(skip_data["decision"]["validation_errors"]) > 0
     finally:
         session.close()
+
+
+def test_runner_v2_pauses_on_failsafe_without_error_bundle_spam(
+    shared_ocr: PokerOCRV2,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame = cv.imread(str(PROJECT_ROOT / "tests" / "fixtures" / "poker_buttons" / "raise_1797357121529.png"))
+    assert frame is not None
+
+    errors_dir = tmp_path / "errors"
+    session = PokerBotSessionV2(
+        mode="cash_5max",
+        debug=True,
+        dry_run=False,
+        equity_samples=1_000,
+        log_dir=tmp_path / "logs",
+        errors_dir=errors_dir,
+        hud_db_path=tmp_path / "hud.json",
+        ocr=PokerOCRV2(reader=shared_ocr.reader),
+        console_log=False,
+    )
+    try:
+        def _raise_failsafe(*_args, **_kwargs):
+            raise pydirectinput.FailSafeException("corner")
+
+        monkeypatch.setattr(session.executor, "execute", _raise_failsafe)
+
+        # Two consecutive frames while cursor is at (0, 0) -> pause cleanly, zero error bundles, one warning
+        assert session.step_frame(DummyWindow(), frame) is None
+        assert session._failsafe_paused is True
+        assert session.step_frame(DummyWindow(), frame) is None
+        assert session._failsafe_paused is True
+        assert not errors_dir.exists() or not any(errors_dir.rglob("metadata.json"))
+
+        log_text = session.logger.log_file_path.read_text(encoding="utf-8")
+        assert log_text.count("[FAILSAFE] Mouse cursor is at (0, 0)") == 1
+
+        # Cursor moves away -> next successful execute clears pause and returns outcome
+        def _ok_execute(_window, game_action, **_kwargs):
+            return ExecutionReport(
+                action=game_action.action,
+                preset=None,
+                succeeded=True,
+                verified_turn_complete=True,
+            )
+
+        monkeypatch.setattr(session.executor, "execute", _ok_execute)
+        outcome = session.step_frame(DummyWindow(), frame)
+        assert outcome is not None
+        assert session._failsafe_paused is False
+
+        log_text = session.logger.log_file_path.read_text(encoding="utf-8")
+        assert "[FAILSAFE] Mouse moved away from (0, 0)" in log_text
+    finally:
+        session.close()
+
+
+def test_move_to_window_corner_stays_away_from_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    moved: list[tuple[int, int]] = []
+    monkeypatch.setattr(pydirectinput, "moveTo", lambda x, y: moved.append((x, y)))
+
+    move_to_window_corner(DummyWindow(left=-1, top=6))
+    assert len(moved) == 1
+    assert moved[0][0] >= 40
+    assert moved[0][1] >= 40
