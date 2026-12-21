@@ -41,6 +41,29 @@ python run_blackjack.py
 python run_slots.py
 ```
 
+### Poker v2 (Default Engine)
+
+See [gop3/games/poker/v2/README.md](gop3/games/poker/v2/README.md) for the full feature breakdown, Profit Stocking rationale, and the live screenshot collection checklist.
+
+```bash
+conda activate GOP
+
+# Safe shadow mode (full OCR/telemetry/EV logs, zero clicks)
+python run_poker.py --engine v2 --mode cash_5max --debug --dry-run
+
+# Auto-save F9-style fixture.png + annotated_preview.png + fixture.json (with decision) into logs/poker_v2/<date>/turns_<session>/ on every turn
+python run_poker.py --engine v2 --mode cash_5max --debug --debug-turns --dry-run
+
+# Live Cash 5-Max (Profit Stocking is ON by default at 2.5x after FOLD; pass --no-stock to disable)
+python run_poker.py --engine v2 --mode cash_5max --debug
+python run_poker.py --engine v2 --mode cash_5max --stock-mult 2.0 --stock-buyin 40000 --debug
+
+# Replay saved fixtures (v1 vs v2), headless 5-Max arena, and F9 fixture promoter
+python -m gop3.games.poker.v2.replay_fixtures
+python -m gop3.games.poker.v2.arena --hands 500
+python -m gop3.games.poker.v2.fixture_tools promote "<capture_folder>" --name <fixture_name>
+```
+
 ## Testing Framework
 
 Drop labeled Poker table screenshots into `tests/fixtures/poker_table/` using:
