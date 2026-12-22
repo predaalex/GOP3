@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from math import comb
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from gop3.games.poker.action_executor import GameAction, PokerAction
 from gop3.games.poker.v2.board_texture import BoardAnalysis, HandRole, analyze_board_and_hand
@@ -19,9 +19,16 @@ from gop3.games.poker.v2.modes import GameMode, ModeProfile
 from gop3.games.poker.v2.ranges import (
     HERO_3BET_TOP_PCT,
     HERO_RFI_TOP_PCT,
+    SHORT_STACK_CALL_SHOVE_TOP_PCT,
+    SHORT_STACK_OPEN_TOP_PCT,
+    SHORT_STACK_PUSH_TOP_PCT,
     HandRange,
+    WeightedComboRange,
     build_opponent_range,
     canonicalize_starting_hand,
+    filter_range_for_board_action,
+    is_short_stack_mode,
+    short_stack_top_pct,
     starting_hand_top_pct,
 )
 from gop3.games.poker.v2.state import (
@@ -136,7 +143,8 @@ def compute_pot_relative_continue_prob(
     """Scale-invariant per-opponent continue probability parameterized by pot fraction `r = R / pot_after_call`."""
     r = max(0.0, float(raise_extra)) / max(1.0, float(pot_after_call))
     # Logarithmic pot-ratio decay: realistic sensitivity from 0.25x pot to 3x pot overbet shoves
-    alpha = profile.base_fold_alpha + 0.20 * (board_wetness - 0.35) + (0.28 if facing_aggression else 0.0)
+    # GOP3 stations stick wider on wet/dynamic boards chasing draws and weak pairs.
+    alpha = profile.base_fold_alpha + 0.35 * (board_wetness - 0.35) + (0.28 if facing_aggression else 0.0)
     if avg_fold_to_bet_hint is not None:
         # Higher observed fold-to-bet shifts continue probability down
         alpha -= (avg_fold_to_bet_hint - 0.50) * 0.90
@@ -194,23 +202,41 @@ def compute_equity_realization_factor(
     # 3) Street & hand-playability / implied-odds adjustment
     h0, h1 = state.valid_hand[0], state.valid_hand[1]
     if street == Street.PREFLOP:
-        top_pct = starting_hand_top_pct(h0, h1)
+        eff_stack_chips = state.effective_stack if state.effective_stack is not None else (state.my_money or 0)
+        eff_bb = (
+            (eff_stack_chips + max(0, state.hero_street_bet or 0)) / float(max(1, state.inferred_bb))
+            if state.inferred_bb is not None
+            else None
+        )
+        short_stack = is_short_stack_mode(eff_bb, 15.0)
         is_suited = h0[1] == h1[1]
         is_pair = h0[0] == h1[0]
         gap = abs(
             "23456789TJQKA".index(h0[0]) - "23456789TJQKA".index(h1[0])
         )
-        if is_pair and spr >= 4.0 and top_pct <= 60.0:
-            r_eq += 0.05  # Set-mining implied odds
-        if is_suited:
-            r_eq += 0.04
-        if not is_pair and gap <= 2 and top_pct <= 55.0:
-            r_eq += 0.03
-        # Dominated offsuit rag hands (e.g. Q2o, K3o, J4o, 97o) suffer severe reverse implied odds
-        if not is_suited and not is_pair and top_pct > 48.0:
-            r_eq -= 0.16
-        elif top_pct > 65.0:
-            r_eq -= 0.12
+        if short_stack:
+            # At 10-15 BB, implied odds vanish: skip set-mining & suited-connector bonuses
+            # and penalize low speculative hands / dominated offsuit junk that bleed to rake.
+            ss_pct = short_stack_top_pct(h0, h1)
+            if not is_pair and ss_pct > 45.0:
+                r_eq -= 0.16
+            elif not is_pair and not is_suited and ss_pct > 30.0:
+                r_eq -= 0.08
+            elif is_suited and ss_pct <= 24.0:
+                r_eq += 0.02
+        else:
+            top_pct = starting_hand_top_pct(h0, h1)
+            if is_pair and spr >= 4.0 and top_pct <= 60.0:
+                r_eq += 0.05  # Set-mining implied odds
+            if is_suited:
+                r_eq += 0.04
+            if not is_pair and gap <= 2 and top_pct <= 55.0:
+                r_eq += 0.03
+            # Dominated offsuit rag hands (e.g. Q2o, K3o, J4o, 97o) suffer severe reverse implied odds
+            if not is_suited and not is_pair and top_pct > 48.0:
+                r_eq -= 0.16
+            elif top_pct > 65.0:
+                r_eq -= 0.12
     else:
         role = board_info.hero_role
         if role == HandRole.NUT_VALUE:
@@ -229,21 +255,36 @@ def compute_equity_realization_factor(
 
 def _build_active_opponent_ranges_and_caps(
     state: RichTableState,
-) -> Tuple[List[HandRange], List[float], int, bool]:
-    """Derive per-opponent `(HandRange, max_additional_chips_callable)` plus count of already-all-in villains."""
+    *,
+    short_stack_preflop: bool = False,
+) -> Tuple[List[Union[HandRange, WeightedComboRange]], List[float], int, bool]:
+    """Derive per-opponent `(range, max_additional_chips_callable)` plus count of already-all-in villains."""
     profile = state.profile
     bb = float(max(1, state.inferred_bb or 800))
     call_val = float(max(0, state.call_amount or 0))
     hero_bet = float(max(0, state.hero_street_bet or 0))
     facing_total_bb = (call_val + hero_bet) / bb
+    elig_pot = float(state.hero_eligible_pot if state.hero_eligible_pot is not None else (state.pot or 0))
+    is_postflop = state.street != Street.PREFLOP and len(state.valid_board) >= 3
 
     active = state.active_seats
     opp_count = max(1, state.opponents) if state.opponents > 0 else max(1, len(active))
 
-    ranges: List[HandRange] = []
+    ranges: List[Union[HandRange, WeightedComboRange]] = []
     extra_caps: List[float] = []  # How much EXTRA beyond current street call each opponent can match
     unfoldable_all_in_count = 0
     facing_aggression = call_val > bb * 1.25 if state.street == Street.PREFLOP else call_val > 0
+
+    def _make_postflop_prior(act: OpponentAction) -> HandRange:
+        # Avoid shrinking postflop prior to 7% JJ+ just because a postflop bet exceeds 10 BBs;
+        # let `filter_range_for_board_action` perform board-connected narrowing instead.
+        if act in (OpponentAction.RAISE, OpponentAction.ALL_IN):
+            return HandRange.top_percent(48.0, profile=profile, min_floor_weight=0.05)
+        if act == OpponentAction.CALL:
+            return HandRange.top_percent(56.0, profile=profile, min_floor_weight=0.06)
+        if act == OpponentAction.CHECK:
+            return HandRange.top_percent(68.0, profile=profile, min_floor_weight=0.10)
+        return HandRange.top_percent(65.0, profile=profile, min_floor_weight=0.12)
 
     if active:
         for seat in active:
@@ -257,12 +298,29 @@ def _build_active_opponent_ranges_and_caps(
             if eff_action in (OpponentAction.RAISE, OpponentAction.ALL_IN):
                 facing_aggression = True
 
-            rng = build_opponent_range(
-                action=eff_action,
-                bet_to_bb=bet_bb,
-                opp_stack_bb=stack_bb,
-                profile=profile,
-            )
+            if is_postflop:
+                pot_before_bet = max(bb, elig_pot - seat_bet)
+                bet_to_pot = (seat_bet / pot_before_bet) if seat_bet > 0 else (1.0 if eff_action == OpponentAction.ALL_IN else 0.0)
+                prior = _make_postflop_prior(eff_action)
+                rng: Union[HandRange, WeightedComboRange] = filter_range_for_board_action(
+                    prior,
+                    state.valid_board,
+                    eff_action,
+                    bet_to_pot,
+                    state.street,
+                    profile=profile,
+                )
+            elif short_stack_preflop and eff_action in (OpponentAction.ALL_IN, OpponentAction.RAISE):
+                # Short-stack villains shove/raise pairs + Ax + Kx high cards rather than low connectors
+                pct = 22.0 if (eff_action == OpponentAction.ALL_IN and (stack_bb is None or stack_bb <= 12.0)) else max(9.0, min(28.0, 22.0 - max(0.0, bet_bb - 2.5) * 1.2))
+                rng = HandRange.top_percent(pct, profile=profile, min_floor_weight=0.003, short_stack_order=True)
+            else:
+                rng = build_opponent_range(
+                    action=eff_action,
+                    bet_to_bb=bet_bb,
+                    opp_stack_bb=stack_bb,
+                    profile=profile,
+                )
             ranges.append(rng)
 
             if seat.last_action == OpponentAction.ALL_IN or seat.stack == 0:
@@ -283,13 +341,27 @@ def _build_active_opponent_ranges_and_caps(
         for idx in range(opp_count):
             # First opponent represents the aggressor if facing a bet; others are callers/yet-to-act
             act = inferred_act if idx == 0 else OpponentAction.CALL
-            ranges.append(
-                build_opponent_range(
-                    action=act,
-                    bet_to_bb=max(1.0, facing_total_bb),
-                    profile=profile,
+            if is_postflop:
+                pot_before_bet = max(bb, elig_pot - call_val)
+                b2p = (call_val / pot_before_bet) if (idx == 0 and call_val > 0) else 0.0
+                ranges.append(
+                    filter_range_for_board_action(
+                        _make_postflop_prior(act),
+                        state.valid_board,
+                        act,
+                        b2p,
+                        state.street,
+                        profile=profile,
+                    )
                 )
-            )
+            else:
+                ranges.append(
+                    build_opponent_range(
+                        action=act,
+                        bet_to_bb=max(1.0, facing_total_bb),
+                        profile=profile,
+                    )
+                )
             extra_caps.append(float(state.my_money or 1_000_000_000))
 
     return ranges, extra_caps, unfoldable_all_in_count, facing_aggression
@@ -303,6 +375,11 @@ def _enumerate_gop3_raise_presets(
     hero_stack: int,
     max_opp_extra_cap: float,
     allow_all_in: bool = True,
+    short_stack_preflop: bool = False,
+    facing_raise: bool = False,
+    is_postflop: bool = False,
+    hero_role: Optional[HandRole] = None,
+    board_wetness: float = 0.0,
 ) -> List[Tuple[str, int]]:
     """Return deduplicated `(preset_name, extra_raise_R)` options corresponding to actual GOP3 UI buttons."""
     max_hero_extra = max(0, hero_stack - call_amount)
@@ -314,15 +391,38 @@ def _enumerate_gop3_raise_presets(
     lo = max(1, min(min_raise if min_raise > 0 else 1, all_in_extra))
     pot_after_call = max(1, pot + call_amount)
 
-    raw_candidates: List[Tuple[str, int]] = [
-        ("min_raise", lo),
-        ("half_pot", int(round(0.50 * pot_after_call))),
-        ("three_quarter_pot", int(round(0.75 * pot_after_call))),
-        ("pot", int(round(1.00 * pot_after_call))),
-    ]
-    # Geometric sizing discipline: only include direct ALL-IN shove when allowed and SPR <= 2.5
-    if allow_all_in and all_in_extra <= int(round(2.50 * pot_after_call)):
-        raw_candidates.append(("all_in", all_in_extra))
+    if short_stack_preflop:
+        if facing_raise:
+            # At 10-15 BB facing a raise/open, reshove cleanly all-in instead of awkward mini 3-bets
+            return [("all_in", all_in_extra)] if allow_all_in else []
+        # Opening or iso-raising limpers at 10-15 BB: tight linear value open (2-2.5 BB) or clean jam;
+        # skip bloated 3.5 BB pot opens that pot-commit Hero without push/fold clarity.
+        raw_candidates: List[Tuple[str, int]] = [
+            ("min_raise", lo),
+            ("half_pot", int(round(0.50 * pot_after_call))),
+        ]
+        if allow_all_in:
+            raw_candidates.append(("all_in", all_in_extra))
+    else:
+        raw_candidates = [
+            ("min_raise", lo),
+            ("half_pot", int(round(0.50 * pot_after_call))),
+            ("three_quarter_pot", int(round(0.75 * pot_after_call))),
+            ("pot", int(round(1.00 * pot_after_call))),
+        ]
+        # Geometric sizing discipline: only include direct ALL-IN shove when allowed and SPR <= 2.5
+        if allow_all_in and all_in_extra <= int(round(2.50 * pot_after_call)):
+            raw_candidates.append(("all_in", all_in_extra))
+
+        # Punish GOP3 calling stations with larger value sizing (3/4 pot / pot) on postflop value hands
+        if is_postflop and call_amount == 0 and hero_role in (HandRole.NUT_VALUE, HandRole.STRONG_VALUE):
+            non_min = [(n, a) for n, a in raw_candidates if n != "min_raise"]
+            if non_min:
+                raw_candidates = non_min
+            if board_wetness >= 0.40:
+                wet_value = [(n, a) for n, a in raw_candidates if n != "half_pot"]
+                if wet_value:
+                    raw_candidates = wet_value
 
     dedup: List[Tuple[str, int]] = []
     seen_amounts = set()
@@ -391,9 +491,19 @@ class PokerStrategyEngineV2:
         min_raise = int(state.min_raise if state.min_raise is not None else max(bb, effective_call))
         has_init = self.hero_has_initiative if hero_has_initiative is None else hero_has_initiative
 
+        eff_stack_chips = state.effective_stack if state.effective_stack is not None else hero_stack
+        effective_stack_bb = (
+            (eff_stack_chips + max(0, state.hero_street_bet or 0)) / float(bb)
+            if state.inferred_bb is not None
+            else None
+        )
+        short_stack_preflop = state.street == Street.PREFLOP and is_short_stack_mode(effective_stack_bb, 15.0)
+        call_bb = effective_call / float(bb)
+
         board_info = analyze_board_and_hand(state.valid_hand, state.valid_board)
         opp_ranges, opp_extra_caps, unfoldable_all_ins, facing_aggression = _build_active_opponent_ranges_and_caps(
-            state
+            state,
+            short_stack_preflop=short_stack_preflop,
         )
         n_opps = len(opp_ranges)
         foldable_opps = max(0, n_opps - unfoldable_all_ins)
@@ -448,28 +558,52 @@ class PokerStrategyEngineV2:
         top_pct = starting_hand_top_pct(state.valid_hand[0], state.valid_hand[1])
 
         if state.street == Street.PREFLOP:
-            rfi_cap = HERO_RFI_TOP_PCT.get(state.hero_position, 23.0)
-            three_bet_cap = HERO_3BET_TOP_PCT.get(state.hero_position, 7.5)
-            if effective_call == 0:
-                # Checking option in BB / SB vs limpers: only iso-raise strong hands tightened per extra opponent
-                iso_threshold = max(8.0, rfi_cap - 4.0 * max(0, n_opps - 1))
-                if top_pct > iso_threshold:
-                    allow_raises = False
-                    notes.append(f"preflop_check_discipline: top_pct={top_pct:.1f}% > iso_cap={iso_threshold:.1f}%")
-            else:
-                call_bb = effective_call / float(bb)
-                if call_bb >= 2.2:
-                    # Facing an open-raise or 3-bet: only 3-bet/4-bet premium value (plus occasional suited wheel Ace bluff HU)
-                    can_3bet = top_pct <= three_bet_cap * (1.25 if n_opps == 1 else 0.90)
-                    if not can_3bet:
+            if short_stack_preflop:
+                ss_pct = short_stack_top_pct(state.valid_hand[0], state.valid_hand[1])
+                notes.append(f"short_stack_preflop_mode: eff={effective_stack_bb:.1f}bb ss_pct={ss_pct:.1f}%")
+                is_push_depth = effective_stack_bb is not None and effective_stack_bb <= 12.0
+                open_chart = SHORT_STACK_PUSH_TOP_PCT if is_push_depth else SHORT_STACK_OPEN_TOP_PCT
+                ss_open_cap = open_chart.get(state.hero_position, 12.0)
+                ss_call_shove_cap = SHORT_STACK_CALL_SHOVE_TOP_PCT.get(state.hero_position, 9.5)
+
+                if effective_call == 0:
+                    iso_threshold = max(7.0, ss_open_cap - 2.0 * max(0, n_opps - 1))
+                    if ss_pct > iso_threshold:
                         allow_raises = False
-                        notes.append(f"preflop_3bet_gate: top_pct={top_pct:.1f}% > 3bet_cap={three_bet_cap:.1f}%")
+                        notes.append(f"short_stack_check_discipline: ss_pct={ss_pct:.1f}% > open_cap={iso_threshold:.1f}%")
+                elif call_bb >= 2.2:
+                    # Facing an open-raise or shove at 10-15 BB: only reshove strong domination pairs/Ax/Kx
+                    reshove_cap = max(5.5, ss_call_shove_cap - 1.5 * max(0, n_opps - 1))
+                    if ss_pct > reshove_cap:
+                        allow_raises = False
+                        notes.append(f"short_stack_reshove_gate: ss_pct={ss_pct:.1f}% > cap={reshove_cap:.1f}%")
                 else:
-                    # Facing 1 BB limp(s): only raise hands inside positional RFI/iso chart
-                    iso_threshold = max(10.0, rfi_cap - 3.0 * max(0, n_opps - 1))
+                    iso_threshold = max(8.0, ss_open_cap - 2.0 * max(0, n_opps - 1))
+                    if ss_pct > iso_threshold:
+                        allow_raises = False
+                        notes.append(f"short_stack_limp_gate: ss_pct={ss_pct:.1f}% > open_cap={iso_threshold:.1f}%")
+            else:
+                rfi_cap = HERO_RFI_TOP_PCT.get(state.hero_position, 23.0)
+                three_bet_cap = HERO_3BET_TOP_PCT.get(state.hero_position, 7.5)
+                if effective_call == 0:
+                    # Checking option in BB / SB vs limpers: only iso-raise strong hands tightened per extra opponent
+                    iso_threshold = max(8.0, rfi_cap - 4.0 * max(0, n_opps - 1))
                     if top_pct > iso_threshold:
                         allow_raises = False
-                        notes.append(f"preflop_limp_gate: top_pct={top_pct:.1f}% > rfi_cap={iso_threshold:.1f}%")
+                        notes.append(f"preflop_check_discipline: top_pct={top_pct:.1f}% > iso_cap={iso_threshold:.1f}%")
+                else:
+                    if call_bb >= 2.2:
+                        # Facing an open-raise or 3-bet: only 3-bet/4-bet premium value (plus occasional suited wheel Ace bluff HU)
+                        can_3bet = top_pct <= three_bet_cap * (1.25 if n_opps == 1 else 0.90)
+                        if not can_3bet:
+                            allow_raises = False
+                            notes.append(f"preflop_3bet_gate: top_pct={top_pct:.1f}% > 3bet_cap={three_bet_cap:.1f}%")
+                    else:
+                        # Facing 1 BB limp(s): only raise hands inside positional RFI/iso chart
+                        iso_threshold = max(10.0, rfi_cap - 3.0 * max(0, n_opps - 1))
+                        if top_pct > iso_threshold:
+                            allow_raises = False
+                            notes.append(f"preflop_limp_gate: top_pct={top_pct:.1f}% > rfi_cap={iso_threshold:.1f}%")
         else:
             # Postflop pot-control & multiway bluff gate
             role = board_info.hero_role
@@ -508,6 +642,11 @@ class PokerStrategyEngineV2:
                 hero_stack=hero_stack,
                 max_opp_extra_cap=max_opp_extra,
                 allow_all_in=allow_all_in,
+                short_stack_preflop=short_stack_preflop,
+                facing_raise=(call_bb >= 2.2),
+                is_postflop=(state.street != Street.PREFLOP),
+                hero_role=board_info.hero_role,
+                board_wetness=board_info.wetness,
             )
             if allow_raises
             else []

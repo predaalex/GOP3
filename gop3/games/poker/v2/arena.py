@@ -58,8 +58,10 @@ class ArchetypeBot:
         to_call = min(call_amount, stack)
 
         if not board:
-            # Preflop behavior
-            if top_pct <= self.shove_pct and rng.random() < 0.55:
+            # Preflop behavior (realistic GOP3 calling-station + short-stack emotional shover)
+            is_short = stack <= bb * 15
+            shove_prob = 0.65 if is_short else 0.55
+            if top_pct <= self.shove_pct and rng.random() < shove_prob:
                 return OpponentAction.ALL_IN, stack
             if top_pct <= self.pfr_pct and stack > to_call + bb:
                 raise_add = min(stack - to_call, max(bb * 2, int((pot + to_call) * 0.75)))
@@ -67,9 +69,17 @@ class ArchetypeBot:
                 return act, to_call + raise_add
             if to_call == 0:
                 return OpponentAction.CHECK, 0
-            # Sensitivity to huge raises / all-ins
+            # Sensitivity to huge raises / all-ins (stations stick wider when short-stacked)
             call_bb = to_call / float(max(1, bb))
-            eff_vpip = self.vpip_pct if call_bb <= 3.5 else max(self.pfr_pct * 0.85, self.vpip_pct * (2.8 / call_bb))
+            if call_bb <= 3.5:
+                eff_vpip = self.vpip_pct
+            elif is_short:
+                eff_vpip = max(
+                    self.pfr_pct * 0.90,
+                    self.vpip_pct * (0.45 + 0.45 * self.postflop_stickiness) * min(1.0, 6.0 / call_bb),
+                )
+            else:
+                eff_vpip = max(self.pfr_pct * 0.85, self.vpip_pct * (2.8 / call_bb))
             if top_pct <= eff_vpip:
                 act = OpponentAction.ALL_IN if to_call >= stack else OpponentAction.CALL
                 return act, to_call
@@ -109,10 +119,10 @@ class ArchetypeBot:
 
 
 DEFAULT_GOP3_ARCHETYPES: Tuple[ArchetypeBot, ...] = (
-    ArchetypeBot(seat_id=0, name="CallingBob", title="VIP", vpip_pct=58.0, pfr_pct=10.0, shove_pct=2.0, postflop_stickiness=0.85),
-    ArchetypeBot(seat_id=1, name="LimperDan", title="HIGH ROLLER", vpip_pct=48.0, pfr_pct=12.0, shove_pct=1.5, postflop_stickiness=0.45),
-    ArchetypeBot(seat_id=2, name="OnFireMax", title="ON FIRE", vpip_pct=52.0, pfr_pct=28.0, shove_pct=12.0, postflop_stickiness=0.60),
-    ArchetypeBot(seat_id=3, name="SharkEva", title="SHARK", vpip_pct=24.0, pfr_pct=18.0, shove_pct=3.0, postflop_stickiness=0.30),
+    ArchetypeBot(seat_id=0, name="CallingBob", title="VIP", vpip_pct=68.0, pfr_pct=10.0, shove_pct=4.0, postflop_stickiness=0.92),
+    ArchetypeBot(seat_id=1, name="LimperDan", title="HIGH ROLLER", vpip_pct=58.0, pfr_pct=12.0, shove_pct=3.5, postflop_stickiness=0.72),
+    ArchetypeBot(seat_id=2, name="ShoveMax", title="ON FIRE", vpip_pct=62.0, pfr_pct=30.0, shove_pct=22.0, postflop_stickiness=0.75),
+    ArchetypeBot(seat_id=3, name="RegEva", title="SHARK", vpip_pct=26.0, pfr_pct=18.0, shove_pct=8.0, postflop_stickiness=0.40),
 )
 
 
@@ -125,6 +135,8 @@ class ArenaBenchmarkResult:
     v1_bb_per_100: float
     v2_bb_per_100: float
     v2_edge_bb_per_100: float
+    stack_bbs: int = 10
+    rake_percent: float = 0.07
 
 
 def _play_single_hand(
@@ -137,8 +149,9 @@ def _play_single_hand(
     starting_stack: int,
     bots: Dict[int, ArchetypeBot],
     hand_seed: int,
+    rake_percent: float = 0.07,
 ) -> int:
-    """Simulate one full 5-max NLHE hand on a mid/high-stakes GOP3 table (`bb=10,000`, `stack=1,000,000`) and return Hero net chip delta."""
+    """Simulate one full 5-max NLHE hand on a GOP3 cash table (default 10 BB buy-in, 7% rake) and return Hero net chip delta."""
     rng = np.random.default_rng(hand_seed)
     sb = bb // 2
 
@@ -342,11 +355,12 @@ def _play_single_hand(
             if not progressed:
                 break
 
-    # Award main & side pots accurately by showdown hand strength!
+    # Award main & side pots accurately by showdown hand strength (applying cash rake).
+    rake_mult = max(0.0, 1.0 - max(0.0, float(rake_percent)))
     contenders = [s for s in ring if not folded[s]]
     if len(contenders) == 1:
-        winnings = pot if contenders[0] == HERO_SEAT_ID else 0
-        return stacks[HERO_SEAT_ID] + winnings - starting_stack
+        winnings = (pot * rake_mult) if contenders[0] == HERO_SEAT_ID else 0.0
+        return int(round(stacks[HERO_SEAT_ID] + winnings - starting_stack))
 
     eval_ranks = {
         s: evaluate_cards(
@@ -364,10 +378,11 @@ def _play_single_hand(
         layer_pot = slice_amt * len(contributors)
         eligible = [s for s in contributors if not folded[s]]
         if eligible and layer_pot > 0:
+            net_layer = layer_pot * rake_mult
             best_rk = min(eval_ranks[s] for s in eligible)
             winners = [s for s in eligible if eval_ranks[s] == best_rk]
             if HERO_SEAT_ID in winners:
-                hero_payout += layer_pot / float(len(winners))
+                hero_payout += net_layer / float(len(winners))
         prev = lvl
 
     return int(round(stacks[HERO_SEAT_ID] + hero_payout - starting_stack))
@@ -377,7 +392,8 @@ def run_duplicate_arena_benchmark(
     *,
     hands: int = 400,
     bb: int = 10_000,
-    stack_bbs: int = 100,
+    stack_bbs: int = 10,
+    rake_percent: float = 0.07,
     equity_samples: int = 600,
     seed: int = 42,
 ) -> ArenaBenchmarkResult:
@@ -386,7 +402,11 @@ def run_duplicate_arena_benchmark(
     base_deck = list(profile.deck)
     rng = np.random.default_rng(seed)
     bots = {b.seat_id: b for b in DEFAULT_GOP3_ARCHETYPES}
-    v2_engine = PokerStrategyEngineV2(equity_samples=equity_samples, seed=seed)
+    v2_engine = PokerStrategyEngineV2(
+        equity_samples=equity_samples,
+        rake_percent=rake_percent,
+        seed=seed,
+    )
 
     v1_net = 0
     v2_net = 0
@@ -407,6 +427,7 @@ def run_duplicate_arena_benchmark(
             starting_stack=start_stack,
             bots=bots,
             hand_seed=h_seed,
+            rake_percent=rake_percent,
         )
         v2_net += _play_single_hand(
             engine_name="v2",
@@ -417,6 +438,7 @@ def run_duplicate_arena_benchmark(
             starting_stack=start_stack,
             bots=bots,
             hand_seed=h_seed,
+            rake_percent=rake_percent,
         )
 
     scale = 100.0 / float(max(1, hands) * bb)
@@ -430,6 +452,8 @@ def run_duplicate_arena_benchmark(
         v1_bb_per_100=round(v1_bb100, 2),
         v2_bb_per_100=round(v2_bb100, 2),
         v2_edge_bb_per_100=round(v2_bb100 - v1_bb100, 2),
+        stack_bbs=stack_bbs,
+        rake_percent=rake_percent,
     )
 
 
@@ -437,6 +461,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Headless 5-Max Cash Poker Arena (Strategy v2 vs v1).")
     parser.add_argument("--hands", type=int, default=400, help="Number of duplicate-deck hands to simulate.")
     parser.add_argument("--bb", type=int, default=10_000, help="Big blind chip size (default 10,000 Saloon stakes).")
+    parser.add_argument("--stack-bbs", type=int, default=10, help="Starting effective stack in BBs (default 10 for GOP3 10 BB buy-in).")
+    parser.add_argument("--rake", type=float, default=0.07, help="Cash table rake fraction (default 0.07).")
     parser.add_argument("--samples", type=int, default=600, help="Equity MC samples per query inside arena.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducible duplicate deals.")
     args = parser.parse_args()
@@ -444,10 +470,15 @@ def main() -> None:
     res = run_duplicate_arena_benchmark(
         hands=args.hands,
         bb=args.bb,
+        stack_bbs=args.stack_bbs,
+        rake_percent=args.rake,
         equity_samples=args.samples,
         seed=args.seed,
     )
-    print(f"=== GOP3 5-Max Cash Arena ({res.hands_played} Duplicate Hands | BB={res.big_blind:,}) ===")
+    print(
+        f"=== GOP3 5-Max Cash Arena ({res.hands_played} Duplicate Hands | "
+        f"BB={res.big_blind:,} | Stack={res.stack_bbs} BB | Rake={res.rake_percent:.1%}) ==="
+    )
     print(f"Strategy v1 (Baseline): {res.v1_net_chips:+,} chips  ({res.v1_bb_per_100:+.2f} bb/100)")
     print(f"Strategy v2 (New)     : {res.v2_net_chips:+,} chips  ({res.v2_bb_per_100:+.2f} bb/100)")
     print(f"Net v2 Improvement    : {res.v2_edge_bb_per_100:+.2f} bb/100")

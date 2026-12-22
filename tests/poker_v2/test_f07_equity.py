@@ -7,8 +7,8 @@ from gop3.games.poker.v2.equity import (
     estimate_range_equity,
     exact_river_equity_1v1,
 )
-from gop3.games.poker.v2.ranges import HandRange, build_opponent_range
-from gop3.games.poker.v2.state import OpponentAction
+from gop3.games.poker.v2.ranges import HandRange, build_opponent_range, filter_range_for_board_action
+from gop3.games.poker.v2.state import OpponentAction, Street
 
 
 def test_exact_river_matches_monte_carlo_with_zero_variance() -> None:
@@ -74,3 +74,36 @@ def test_multiway_split_pot_gives_one_third_not_one_half_and_side_pots_cap_risk(
         equity_by_Active_count=lambda _k: 1.0,
     )
     assert abs(ev_nut_eq - 14_000.0) < 1e-6
+
+
+def test_board_filtered_range_lowers_middle_pair_equity_vs_turn_aggressor() -> None:
+    """Hero's middle pair (8d 6d on As 8c 4h 2s) loses substantial equity vs a board-filtered turn bet range."""
+    hero = ["8d", "6d"]
+    turn_board = ["As", "8c", "4h", "2s", ""]
+    base_range = HandRange.top_percent(55.0, min_floor_weight=0.05)
+    filtered_raise = filter_range_for_board_action(
+        base_range, turn_board[:4], OpponentAction.RAISE, bet_to_pot=0.80, street=Street.TURN
+    )
+
+    eq_unfiltered = estimate_range_equity(hero, turn_board, [base_range], samples=5_000, seed=17)
+    eq_filtered = estimate_range_equity(hero, turn_board, [filtered_raise], samples=5_000, seed=17)
+
+    assert eq_filtered.total_equity < eq_unfiltered.total_equity - 0.12
+
+
+def test_equity_accepts_preweighted_combo_tuples_and_weighted_combo_range_on_river() -> None:
+    hero = ["Qd", "Jh"]
+    river_board = ["Qc", "8h", "4h", "2d", "9s"]
+    base_range = HandRange.top_percent(50.0)
+    filtered = filter_range_for_board_action(
+        base_range, river_board, OpponentAction.RAISE, bet_to_pot=0.75, street=Street.RIVER
+    )
+    combos, probs = filtered.available_combos(dead_cards=hero + river_board)
+
+    est_wcr = exact_river_equity_1v1(hero, river_board, filtered)
+    est_tuple = exact_river_equity_1v1(hero, river_board, (combos, probs))
+    est_mc_wrap = estimate_range_equity(hero, river_board, [(combos, probs)])
+
+    assert est_wcr.method == "exact_river_1v1"
+    assert abs(est_wcr.total_equity - est_tuple.total_equity) < 1e-12
+    assert abs(est_wcr.total_equity - est_mc_wrap.total_equity) < 1e-12

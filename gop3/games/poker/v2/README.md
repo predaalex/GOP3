@@ -21,14 +21,14 @@ Modular upgrade package for **Governor of Poker 3** 5-player Texas Hold'em, engi
 | `executor_v2.py` | True-center button template scanner (plus custom click offsets like the three vertical dots `⋮` inside `settings_button.png`), verified multi-step click flows (`fold`, `check`, `call`, `call_all_in`, `raise` presets + `confirm`, `all_in`), post-click turn-exit verification, and failure capture. |
 | `card_validator.py` | Syntax/duplicate/street cardinality checks, `cards_v2` loading (including `cards_v2/flop/value/T.png` and hole-card `c`↔`s` suit correction), `min(B,G,R)` + `6px` white-padded matching, bottom-right 2D mini-card cross-validation, and GOP3 hand-rank badge (`HIGH CARD`, `PAIR`, etc.) sanity gate. |
 | `telemetry.py` | Visual table context: top-left `bank_balance` extraction, seat nameplate occupancy (fast `level_badge` red-pixel check preventing empty-chair ghost cards), `(D)` dealer button detection, per-seat stacks, street bet pills, action badges (`FOLD`/`CHECK`/`CALL`/`RAISE`/`ALL IN` with OCR-typo & stack-0 fallback), and automatic `BB` inference. |
-| `ranges.py` | 169 canonical starting hands, 1,326 dead-card-filtered combos, 5-max position preflop charts, action-conditioned villain ranges, and top-`p_cont` range slicing. |
+| `ranges.py` | 169 canonical starting hands, 1,326 dead-card-filtered combos, 5-max deep & 10–15 BB short-stack preflop push/fold & linear value-open charts, action-conditioned villain ranges, `WeightedComboRange`, and postflop board-connected range filtering (`filter_range_for_board_action`). |
 | `board_texture.py` | Board wetness, monotone/flush-draw/paired/connectedness metrics, draw out counting, nut-blocker detection, and Hero hand role classification. |
-| `equity.py` | Fast preflop equity lookup, range-weighted flop/turn Monte Carlo, exact river combinatorial enumerator, multiway `1/(m+1)` split-pot math, and short-stack side-pot caps. |
-| `strategy_v2.py` | Pot-scale-invariant calling-station fold-equity model (floor `>= 0.22`), `hero_eligible_pot` main-pot EV, conditional "equity-when-called", equity realization (`R_eq`), position & SPR adjustments, `CASH_5MAX` default rake (`0.07`), postflop `ALL_IN` gating (no shoves with `AIR`, `WEAK_DRAW`, or `BLUFF_CATCHER`), and direct evaluation of exact GOP3 preset buttons. |
+| `equity.py` | Fast preflop equity lookup, range-weighted flop/turn Monte Carlo, exact river combinatorial enumerator (supporting `HandRange`, `WeightedComboRange`, and pre-weighted `(combos, probs)` tuples), multiway `1/(m+1)` split-pot math, and short-stack side-pot caps. |
+| `strategy_v2.py` | Pot-scale-invariant calling-station fold-equity model (floor `>= 0.22`), 10–15 BB short-stack preflop mode (`effective_stack_bb <= 15.0`), board-connected postflop range narrowing, `hero_eligible_pot` main-pot EV, conditional "equity-when-called", equity realization (`R_eq`), position & SPR adjustments, `CASH_5MAX` default rake (`0.07`), postflop value-bet sizing (`3/4 pot` / `pot` on wet/dynamic boards), postflop `ALL_IN` gating (no shoves with `AIR`, `WEAK_DRAW`, or `BLUFF_CATCHER`), and direct evaluation of exact GOP3 preset buttons. |
 | `tracker.py` | Multi-frame `HandTracker` (hand boundaries, street transitions, preflop `BB` carry-forward, `table_bb` fixed override, `reset_table_context()` on table switch, PFR & Hero initiative, true `total_wealth` PnL across auto top-ups, rolling `session_bb_per_100`, `hand_result` JSONL logging with empirical rake estimate, and session stop-loss check). |
 | `stocker.py` | Profit-locking ("Auto-Ratchet") table switcher (`TableStocker`): locks Hand #1 buy-in baseline, plays out `+EV` hands first, and executes the 4-click table switch (`settings` → `leave` → `switch_table` → `play`) after a verified `FOLD`. |
 | `fixture_tools.py` | Live `F9` fixture bundle capture (`fixture.png` + `annotated_preview.png` + editable `fixture.json` sidecar) and one-command promoter into `tests/fixtures/poker_v2/`. |
-| `arena.py` / `replay_fixtures.py` | Headless 5-max duplicate-deck simulator (`bb/100` benchmark vs v1 & GOP3 archetypes) and real screenshot side-by-side replay tool. |
+| `arena.py` / `replay_fixtures.py` | Headless 5-max duplicate-deck simulator (`bb/100` benchmark vs v1 & realistic GOP3 calling-station/shover archetypes, defaulting to `--stack-bbs 10 --rake 0.07`) and real screenshot side-by-side replay tool. |
 
 ## Commands Reference
 
@@ -65,8 +65,8 @@ python run_poker.py --engine v1
 # 4. Side-by-side replay diff (v1 vs v2) across saved screenshots
 python -m gop3.games.poker.v2.replay_fixtures --samples 3000
 
-# 5. Headless 5-Max Cash Arena benchmark (duplicate-deck bb/100)
-python -m gop3.games.poker.v2.arena --hands 500 --seed 42
+# 5. Headless 5-Max Cash Arena benchmark (duplicate-deck bb/100; defaults to 10 BB stack & 7% rake)
+python -m gop3.games.poker.v2.arena --hands 500 --stack-bbs 10 --rake 0.07 --seed 42
 
 # 6. Promote an F9 capture bundle (or error bundle / raw PNG) into tests/fixtures/poker_v2/
 python -m gop3.games.poker.v2.fixture_tools promote "errors/poker_v2_captures/<date>/<bundle>" --name empty_seat0_dealer2_river
@@ -96,7 +96,7 @@ pytest -v
   - `parse_opponent_action_badge` tolerates OCR misreads of `ALL IN` (`ALIIN`, `ALLYN`, etc.) plus a fallback inferring `ALL_IN` when `has_cards and stack == 0 and bet > 0`.
 - **Empty-Chair Pre-Filter**: `telemetry.py` checks nameplate white-text density (`white160 > 0.08`) or red level badge (`r - g > 70`) so ghost cards left on vacated chairs are never counted as live opponents.
 - **Three-Dots Menu Offset**: `resources/settings_button.png` (`144x65`) contains both the three vertical dots (`⋮`, left) and the exit door (right); `executor_v2.py` clicks `(34, 30)` explicitly.
-- **Strategy & Arena Fixes Already In**: `hero_eligible_pot` side-pot capping for `pot_odds` and main-pot EV, `CASH_5MAX` default rake (`rake_percent=0.07`, `rake_cap=None` on `ModeProfile`), GOP3 calling-station continue-probability floor (`>= 0.22` with softer overbet decay), postflop `ALL_IN` gating (blocking `AIR`, `WEAK_DRAW`, and `BLUFF_CATCHER` shoves; allowing `NUT_VALUE`, `STRONG_VALUE`, `COMBO_DRAW`, or high-equity `STRONG_DRAW`), removed dead duplicate `compute_layered_side_pot_ev` pass, conditional "equity-when-called", unfoldable all-in villain handling, exact river enumerator, and `reset_table_context()` on table switch.
+- **Strategy & Arena Fixes Already In**: `hero_eligible_pot` side-pot capping for `pot_odds` and main-pot EV, `CASH_5MAX` default rake (`rake_percent=0.07`, `rake_cap=None` on `ModeProfile`), GOP3 calling-station continue-probability floor (`>= 0.22` with softer overbet decay), 10–15 BB short-stack preflop push/fold & linear value-open charts (prioritizing pairs & dominating high cards over low suited connectors), board-connected postflop range narrowing (`filter_range_for_board_action` wired into Flop/Turn MC and exact River equity), GOP3 postflop value-bet sizing (`3/4 pot` / `pot` on wet/dynamic boards), postflop `ALL_IN` gating (blocking `AIR`, `WEAK_DRAW`, and `BLUFF_CATCHER` shoves; allowing `NUT_VALUE`, `STRONG_VALUE`, `COMBO_DRAW`, or high-equity `STRONG_DRAW`), removed dead duplicate `compute_layered_side_pot_ev` pass, conditional "equity-when-called", unfoldable all-in villain handling, exact river enumerator, `arena.py` defaults `--stack-bbs 10 --rake 0.07` with realistic calling-station/shover archetypes, and `reset_table_context()` on table switch.
 - **Git Hygiene**: `logs/` and `errors/` are gitignored; keep legacy v1 files and tests untouched for baseline comparison.
 
 ## Profit Stocking ("Auto-Ratchet") Strategy
@@ -164,7 +164,8 @@ Current verified fixtures in `tests/fixtures/poker_v2/`: `200k_1.png`, `200k_2.p
 ## TODO — Next Implementation Steps
 
 ### 1. Game Mode Strategies & Testing
-- [x] **Cash / Saloon 5-Max (`cash_5max`)** — linear Chip-EV, 5-max position ranges, Profit Stocking, benchmarked (`+1,699 bb/100` vs v1), and tested (67/67 poker tests passing).
+- [x] **Cash / Saloon 5-Max (`cash_5max`)** — linear Chip-EV, 5-max deep & 10–15 BB short-stack charts, board-connected postflop range narrowing, Profit Stocking, realistic 10 BB / 7% rake arena benchmark, and full pytest suite.
+- [ ] **Deep-stack (20–50+ BB) buy-in strategy adaptation** — dedicated medium/deep-stack preflop 3-bet/4-bet polarization, set-mining implied odds tuning, and multi-street geometric postflop bet-sizing plans for buy-ins beyond 10–15 BB.
 - [ ] **Spin & Play (`spin_and_play`)** — 3-max hyper-turbo seating/positions (`BTN`/`SB`/`BB`), short-stack Nash push/fold & limp/iso charts (`<= 15 BB`), escalating blinds, multiplier/winner-take-all adjustments, plus unit tests and 3-max arena benchmark.
 - [ ] **Sit-n-Go (`sit_n_go`)** — 5-max escalating blinds, ICM bubble factor & survival risk-aversion model (payout structure aware), stack-preservation adjustments near bubble, plus unit tests and SNG tournament simulator tests.
 - [ ] **Royal Poker (`royal_poker`)** — 20-card deck (`T, J, Q, K, A` only), adjusted hand rankings / exact combinatorial equity engine, Royal-specific preflop ranges and postflop sizing, plus unit tests and Royal arena benchmark.

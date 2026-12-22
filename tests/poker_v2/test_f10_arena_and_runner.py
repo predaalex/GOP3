@@ -90,11 +90,15 @@ def test_headless_5max_arena_v2_outperforms_v1() -> None:
     res = run_duplicate_arena_benchmark(
         hands=120,
         bb=10_000,
+        stack_bbs=10,
+        rake_percent=0.07,
         equity_samples=400,
         seed=42,
     )
     assert res.hands_played == 120
-    # Strategy v2 must achieve a positive bb/100 edge over broken raw-chip v1 on GOP3 Saloon stakes!
+    assert res.stack_bbs == 10
+    assert abs(res.rake_percent - 0.07) < 1e-9
+    # Strategy v2 must achieve a positive bb/100 edge over broken raw-chip v1 on GOP3 10 BB / 7% rake stakes!
     assert res.v2_edge_bb_per_100 > 0.0, f"Expected v2 > v1, got {res}"
 
 

@@ -299,3 +299,135 @@ def test_default_cash_rake_reduces_call_ev_and_folds_marginal_spots() -> None:
     expected_rake_drag = 0.07 * (1_000_000 + 500_000) * dec_no_rake.realized_equity
     assert dec_default_rake.ev_check_or_call < dec_no_rake.ev_check_or_call
     assert abs((dec_no_rake.ev_check_or_call - dec_default_rake.ev_check_or_call) - expected_rake_drag) < 1.0
+
+
+def test_10bb_short_stack_preflop_folds_dominated_and_jams_premiums() -> None:
+    """At 10 BB effective stack, short-stack mode folds QJo/97s/trash vs raises, jams AKs/QQ/JJ, and avoids 3.5 BB opens."""
+    engine = PokerStrategyEngineV2(equity_samples=4_000, seed=23)
+
+    def _make_10bb_facing_raise(hand: list[str], pos: Position = Position.CO) -> RichTableState:
+        return RichTableState(
+            mode=GameMode.CASH_5MAX,
+            my_money=2_000_000,
+            pot=900_000,
+            call_amount=600_000,
+            hand=hand,
+            board=["", "", "", "", ""],
+            opponents=1,
+            hero_position=pos,
+            players_behind=1,
+            inferred_bb=200_000,
+            min_raise=600_000,
+            seats=[
+                SeatTelemetry(
+                    seat_id=0,
+                    is_occupied=True,
+                    has_cards=True,
+                    stack=1_400_000,
+                    street_bet=600_000,
+                    last_action=OpponentAction.RAISE,
+                ),
+            ],
+        )
+
+    # Dominated hands & trash fold facing a 3 BB raise at 10 BB effective
+    for weak_hand, pos in (
+        (["Qh", "Jc"], Position.CO),
+        (["9s", "7s"], Position.BTN),
+        (["7d", "2c"], Position.SB),
+    ):
+        dec_w = engine.decide(_make_10bb_facing_raise(weak_hand, pos=pos))
+        assert any("short_stack_preflop_mode" in n for n in dec_w.notes)
+        assert dec_w.game_action.action == PokerAction.FOLD, f"Expected FOLD for {weak_hand} at 10 BB, got {dec_w.game_action}"
+
+    # Premium hands jam cleanly ALL_IN facing a raise at 10 BB
+    for prem_hand in (["As", "Ks"], ["Qh", "Qs"], ["Jh", "Js"]):
+        dec_p = engine.decide(_make_10bb_facing_raise(prem_hand, pos=Position.BTN))
+        assert any("short_stack_preflop_mode" in n for n in dec_p.notes)
+        assert dec_p.game_action.action == PokerAction.ALL_IN, f"Expected ALL_IN for {prem_hand} at 10 BB, got {dec_p.game_action}"
+
+    # Unopened / vs limp at 12.5 BB: no bloated three_quarter_pot or pot opens in short-stack mode
+    open_state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=2_500_000,
+        pot=300_000,
+        call_amount=200_000,
+        hand=["As", "Qs"],
+        board=["", "", "", "", ""],
+        opponents=2,
+        hero_position=Position.BTN,
+        players_behind=2,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=2_300_000, street_bet=200_000, last_action=OpponentAction.CALL),
+            SeatTelemetry(seat_id=1, is_occupied=True, has_cards=True, stack=2_400_000, street_bet=100_000, last_action=OpponentAction.NONE),
+        ],
+    )
+    dec_open = engine.decide(open_state)
+    assert "three_quarter_pot" not in dec_open.preset_evs
+    assert "pot" not in dec_open.preset_evs
+
+
+def test_postflop_board_connected_ranges_and_wet_value_sizing() -> None:
+    """Postflop engine wires board-connected ranges and uses 3/4 pot / pot / all_in on wet value spots."""
+    engine = PokerStrategyEngineV2(equity_samples=4_000, seed=31)
+
+    # Set of Queens on wet two-tone connected flop Qc Jh 6h -> strong value must NOT min-bet or half-pot!
+    wet_value = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=5_000_000,
+        pot=600_000,
+        call_amount=0,
+        hand=["Qs", "Qd"],
+        board=["Qc", "Jh", "6h", "", ""],
+        opponents=1,
+        hero_position=Position.BTN,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(
+                seat_id=0,
+                is_occupied=True,
+                has_cards=True,
+                stack=5_000_000,
+                last_action=OpponentAction.CHECK,
+            ),
+        ],
+    )
+    dec_val = engine.decide(wet_value)
+    assert dec_val.board_analysis.hero_role == HandRole.NUT_VALUE
+    assert dec_val.board_analysis.wetness >= 0.40
+    assert any("board_flop_check" in d for d in dec_val.opponent_range_descriptions)
+    assert "min_raise" not in dec_val.preset_evs
+    assert "half_pot" not in dec_val.preset_evs
+    assert dec_val.game_action.action in (PokerAction.RAISE, PokerAction.ALL_IN)
+    assert dec_val.game_action.raise_preset in ("three_quarter_pot", "pot", "all_in")
+
+    # Facing a turn bet should show `board_turn_raise` in opponent_range_descriptions
+    facing_turn = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=3_000_000,
+        pot=1_500_000,
+        call_amount=600_000,
+        hand=["8d", "6d"],
+        board=["As", "8c", "4h", "2s", ""],
+        opponents=1,
+        hero_position=Position.BB,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=600_000,
+        seats=[
+            SeatTelemetry(
+                seat_id=0,
+                is_occupied=True,
+                has_cards=True,
+                stack=2_400_000,
+                street_bet=600_000,
+                last_action=OpponentAction.RAISE,
+            ),
+        ],
+    )
+    dec_turn = engine.decide(facing_turn)
+    assert any("board_turn_raise" in d for d in dec_turn.opponent_range_descriptions)

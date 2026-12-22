@@ -4,13 +4,48 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from phevaluator import evaluate_cards
 
 from gop3.games.poker.v2.modes import GameMode, ModeProfile, get_mode_profile
-from gop3.games.poker.v2.ranges import HandRange
+from gop3.games.poker.v2.ranges import HandRange, WeightedComboRange
+
+RangeLike = Union[
+    HandRange,
+    WeightedComboRange,
+    Tuple[Sequence[Tuple[str, str]], np.ndarray],
+]
+
+
+def _resolve_combos_and_probs(
+    opp_range: RangeLike,
+    dead_cards: Iterable[str],
+    profile: ModeProfile,
+) -> Tuple[List[Tuple[str, str]], np.ndarray]:
+    """Extract unblocked `(combos, probs)` from a `HandRange`, `WeightedComboRange`, or pre-weighted tuple."""
+    if isinstance(opp_range, tuple):
+        raw_combos, raw_probs = opp_range
+        dead = set(dead_cards)
+        combos: List[Tuple[str, str]] = []
+        weights: List[float] = []
+        for (c1, c2), w in zip(raw_combos, raw_probs):
+            fw = float(w)
+            if fw > 0.0 and c1 not in dead and c2 not in dead:
+                combos.append((c1, c2))
+                weights.append(fw)
+        if not combos:
+            deck = [c for c in profile.deck if c not in dead]
+            for i in range(len(deck)):
+                for j in range(i + 1, len(deck)):
+                    combos.append((deck[i], deck[j]))
+                    weights.append(1.0)
+        arr = np.asarray(weights, dtype=np.float64)
+        total = float(arr.sum())
+        probs = arr / total if total > 0.0 else np.full(len(combos), 1.0 / max(1, len(combos)))
+        return combos, probs
+    return opp_range.available_combos(dead_cards=dead_cards, profile=profile)
 
 
 @dataclass(frozen=True)
@@ -34,7 +69,7 @@ class EquityEstimate:
 def exact_river_equity_1v1(
     hand: Sequence[str],
     board: Sequence[str],
-    opp_range: HandRange,
+    opp_range: RangeLike,
     profile: Optional[ModeProfile] = None,
 ) -> EquityEstimate:
     """Exact 0%-noise combinatorial equity on a 5-card river board against 1 weighted opponent range."""
@@ -45,7 +80,7 @@ def exact_river_equity_1v1(
     assert len(h_list) == 2 and len(b_list) == 5
 
     hero_rank = evaluate_cards(b_list[0], b_list[1], b_list[2], b_list[3], b_list[4], h_list[0], h_list[1])
-    combos, probs = opp_range.available_combos(dead_cards=h_list + b_list, profile=prof)
+    combos, probs = _resolve_combos_and_probs(opp_range, dead_cards=h_list + b_list, profile=prof)
 
     win_w = 0.0
     tie_w = 0.0
@@ -76,7 +111,7 @@ def exact_river_equity_1v1(
 def estimate_range_equity(
     hand: Sequence[str],
     board: Sequence[str],
-    opponent_ranges: Sequence[HandRange],
+    opponent_ranges: Sequence[RangeLike],
     *,
     samples: int = 8_000,
     profile: Optional[ModeProfile] = None,
@@ -110,7 +145,7 @@ def estimate_range_equity(
     # Pre-expand each opponent's unblocked combos + bitmasks for O(1) collision checking
     opp_pools: List[Tuple[List[Tuple[str, str, int]], np.ndarray]] = []
     for rng_spec in opponent_ranges:
-        combos, probs = rng_spec.available_combos(dead_cards=known_dead, profile=prof)
+        combos, probs = _resolve_combos_and_probs(rng_spec, dead_cards=known_dead, profile=prof)
         masked = [(c1, c2, card_to_bit[c1] | card_to_bit[c2]) for c1, c2 in combos]
         opp_pools.append((masked, probs))
 
