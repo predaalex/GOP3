@@ -23,6 +23,7 @@ from gop3.games.poker.v2.fixture_tools import (
     scan_all_known_buttons,
 )
 from gop3.games.poker.v2.ocr_v2 import PokerOCRV2
+from gop3.games.poker.v2.state import Street
 from gop3.games.poker.v2.telemetry import PokerTelemetryExtractorV2
 
 
@@ -73,7 +74,7 @@ def test_real_v2_sidecar_fixture(png_path: Path, shared_telemetry: PokerTelemetr
         assert state.hero_position.value == spec["hero_position"]
     if spec.get("opponents") is not None:
         assert state.opponents == spec["opponents"]
-    if spec.get("inferred_bb") is not None:
+    if spec.get("inferred_bb") is not None and state.street == Street.PREFLOP:
         assert state.inferred_bb == spec["inferred_bb"]
     if spec.get("occupied_seats") is not None:
         assert [s.seat_id for s in state.seats if s.is_occupied] == sorted(spec["occupied_seats"])

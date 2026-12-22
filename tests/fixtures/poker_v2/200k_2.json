@@ -1,0 +1,120 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 1000000,
+  "pot": 2000000,
+  "call_amount": 0,
+  "hand": [
+    "Ks",
+    "8s"
+  ],
+  "board": [
+    "Td",
+    "As",
+    "Kd",
+    "Qh",
+    ""
+  ],
+  "hand_rank_label": "PAIR",
+  "dealer_seat": 1,
+  "hero_position": "BB",
+  "opponents": 1,
+  "inferred_bb": 200000,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    2
+  ],
+  "seat_actions": {
+    "2": "CHECK"
+  },
+  "seat_stacks": {
+    "0": 2390000,
+    "1": 9807000,
+    "2": 2570200,
+    "3": 4200383
+  },
+  "seat_bets": {},
+  "visible_buttons": [
+    "bet",
+    "check",
+    "fold",
+    "settings"
+  ],
+  "decision": {
+    "status": "acted",
+    "hand_id": 25,
+    "turn_index": 50,
+    "validation_errors": [],
+    "mode": "cash_5max",
+    "street": "TURN",
+    "position": "BB",
+    "players_behind": 0,
+    "hand": [
+      "Ks",
+      "8s"
+    ],
+    "canonical_hand": "K8s",
+    "board": [
+      "Td",
+      "As",
+      "Kd",
+      "Qh"
+    ],
+    "hand_role": "bluff_catcher",
+    "board_wetness": 0.8,
+    "opponents": 1,
+    "pot": 2000000,
+    "call_amount": 0,
+    "my_money": 100000,
+    "effective_stack": 100000,
+    "inferred_bb": 200000,
+    "spr": 0.05,
+    "equity_win": 0.4957,
+    "equity_tie_share": 0.0786,
+    "equity_total": 0.5742,
+    "equity_method": "range_monte_carlo",
+    "realization_factor": 0.98,
+    "realized_equity": 0.5628,
+    "action": "all_in",
+    "amount": 100000,
+    "raise_to": 100000,
+    "preset": "all_in",
+    "ev": 1436842.94,
+    "ev_check_or_call": 1125530.0,
+    "preset_evs": {
+      "check": 1125530.0,
+      "all_in": 1436842.94
+    },
+    "opponent_ranges": [
+      "capped_5_to_67pct"
+    ],
+    "notes": [],
+    "description": "ALL-IN +100000 (to 100000) | EV=1436843",
+    "execution": {
+      "succeeded": true,
+      "verified_turn_complete": true,
+      "dry_run": false,
+      "clicks": [
+        [
+          "bet",
+          [
+            1263,
+            885
+          ]
+        ],
+        [
+          "raise_all_in",
+          [
+            1184,
+            343
+          ]
+        ]
+      ],
+      "notes": ""
+    }
+  }
+}

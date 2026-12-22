@@ -88,7 +88,7 @@ pytest -v
 - **Swapped Hole-Card Suit Templates**: `cards_v2/left/rank/` and `cards_v2/right/rank/` have `c.png` (Spade image) and `s.png` (Club image) **swapped**, whereas `cards_v2/flop/rank/` is normal. `card_validator.py` applies `HOLE_CARD_SUIT_REMAP` (`c ↔ s`) automatically so v1 assets remain untouched.
 - **Board `10` Template & Red-on-Red Contrast**: `cards_v2/flop/value/T.png` is installed (non-1-char filenames are ignored). `card_validator.py` uses `min(B,G,R)` ink contrast + `6px` white border padding + RGB red/black suit filtering + GOP3 hand-rank badge sanity checking (e.g. fixing red `3♦` turn match from `0.667` to `0.998`).
 - **Seat Stack & Action Badge OCR**:
-  - `seat{sid}_stack` runs `raw_3x` primary (`threshold_first=False, thresh_min_val=200`), followed by an adaptive brightness pass (`rel_thr = max(60, int(p50 + 0.55 * (p99 - p50)))`) for dimmed folded seats and a fixed-threshold fallback.
+  - `read_chip_roi` (used for `my_money`, `pot`, `seat{sid}_stack`, and `seat{sid}_bet`) uses a unified **upscale-3x-first** multi-pass pipeline: `raw_3x` → `p95` adaptive binary (`bw95_3x`, avoiding 1x blur/morph distortion and 1px bright border skew on dimmed folded seats) → `otsu_3x`.
   - `read_chip_roi` uses quality-scored multi-pass consensus (`_score_chip_candidate`): it short-circuits on Pass 1 only when the read is clean (`conf >= 0.85`, valid thousands grouping or `1..3`-digit `K`/`M`/`B` suffix format, no leading zero, no unmerged high-conf sibling). It also penalizes `>= 4` integer digits before `K`/`M`/`B` caused by thresholded decimal-dot loss (e.g. `'2.8035M' → '28035M'`).
   - `ocr_v2.py` merges same-line split thousands groups via `_merge_adjacent_chip_tokens` including 4-digit left groups (e.g. `'1236' + '083' → '1236,083'`), drops `<0.25` noise boxes and tiny low-confidence comma debris (`height < 0.45 * max_h` and `conf < 0.45`), and filters `<0.35` detections whenever any candidate has `≥0.45` confidence.
   - `_has_bet_pill_graphic` uses contrast (`p98 - p2 >= 90` and `std >= 22`) so red `ALL IN` and dimmed `FOLD` bet pills are read while flat table felt is skipped.
@@ -129,7 +129,7 @@ python -m gop3.games.poker.v2.fixture_tools promote "<capture_folder>" --name <d
 
 ### Target Frames to Gather (Skip Redundant Pot/Money Variants)
 
-Current verified fixtures in `tests/fixtures/poker_v2/`: `200k_1.png`, `50k_bb1.png`, `50k_bb2.png`, `50k_bb3.png`, `50k_bb4.png`, `50k_bb5.png`, `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
+Current verified fixtures in `tests/fixtures/poker_v2/`: `200k_1.png`, `200k_2.png`, `50k_bb1.png`, `50k_bb2.png`, `50k_bb3.png`, `50k_bb4.png`, `50k_bb5.png`, `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
 
 1. **Empty chairs**:
    - [ ] Seat 0 (Top-Left) empty chair

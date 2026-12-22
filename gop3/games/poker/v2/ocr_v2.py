@@ -12,7 +12,7 @@ import numpy as np
 
 from gop3.config import PokerLayout, Rect
 from gop3.core.capture import to_grayscale
-from gop3.core.ocr import parse_chip_amount, preprocess_for_easyocr
+from gop3.core.ocr import parse_chip_amount
 from gop3.core.vision import extract_roi
 from gop3.games.poker.v2.logging_utils import (
     COLOR_FAIL,
@@ -242,52 +242,23 @@ class PokerOCRV2:
             res = OCRReadResult(stage=stage, value=None, chosen_text="", confidence=0.0, roi_coords=roi_coords)
             return res
 
-        p50 = float(np.percentile(crop, 50))
-        p99 = float(np.percentile(crop, 99))
-        rel_thr = max(60, int(p50 + 0.55 * (p99 - p50)))
+        up = cv.resize(crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
+        p50 = float(np.percentile(up, 50))
+        p95 = float(np.percentile(up, 95))
+        thr95 = max(55, int(p50 + 0.55 * (p95 - p50)))
+        _, bw95 = cv.threshold(up, thr95, 255, cv.THRESH_BINARY_INV)
+        _, otsu = cv.threshold(up, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU)
 
         primary_allow = "0123456789,./BMKbmk" if allow_suffixes_primary else "0123456789,."
         passes: List[Tuple[str, np.ndarray, str]] = []
         if threshold_first:
-            p1_img = cv.resize(
-                preprocess_for_easyocr(crop, min_val=thresh_min_val),
-                None,
-                fx=3,
-                fy=3,
-                interpolation=cv.INTER_CUBIC,
-            )
-            p2_img = cv.resize(crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
-            passes.append((f"thresh_{thresh_min_val}_3x", p1_img, primary_allow))
-            passes.append(("raw_3x_fallback", p2_img, "0123456789,./BMKbmk"))
-            if abs(rel_thr - thresh_min_val) >= 10:
-                p3_img = cv.resize(
-                    preprocess_for_easyocr(crop, min_val=rel_thr),
-                    None,
-                    fx=3,
-                    fy=3,
-                    interpolation=cv.INTER_CUBIC,
-                )
-                passes.append((f"adaptive_{rel_thr}_3x_fallback", p3_img, primary_allow))
+            passes.append((f"bw95_{thr95}_3x", bw95, primary_allow))
+            passes.append(("raw_3x_fallback", up, "0123456789,./BMKbmk"))
+            passes.append(("otsu_3x_fallback", otsu, primary_allow))
         else:
-            p1_img = cv.resize(crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
-            p2_img = cv.resize(
-                preprocess_for_easyocr(crop, min_val=rel_thr),
-                None,
-                fx=3,
-                fy=3,
-                interpolation=cv.INTER_CUBIC,
-            )
-            passes.append(("raw_3x", p1_img, primary_allow))
-            passes.append((f"adaptive_{rel_thr}_3x", p2_img, primary_allow))
-            if abs(rel_thr - thresh_min_val) >= 10:
-                p3_img = cv.resize(
-                    preprocess_for_easyocr(crop, min_val=thresh_min_val),
-                    None,
-                    fx=3,
-                    fy=3,
-                    interpolation=cv.INTER_CUBIC,
-                )
-                passes.append((f"thresh_{thresh_min_val}_3x_fallback", p3_img, "0123456789,./BMKbmk"))
+            passes.append(("raw_3x", up, primary_allow))
+            passes.append((f"bw95_{thr95}_3x", bw95, primary_allow))
+            passes.append(("otsu_3x", otsu, primary_allow))
 
         last_detections: List[Tuple[str, float]] = []
         last_preproc: Optional[np.ndarray] = None
@@ -442,7 +413,7 @@ class PokerOCRV2:
             game_window_image,
             MY_MONEY_WIDE_ROI,
             stage="my_money",
-            threshold_first=True,
+            threshold_first=False,
             thresh_min_val=200,
             allow_suffixes_primary=False,
             record_on_failure=record_on_failure,
