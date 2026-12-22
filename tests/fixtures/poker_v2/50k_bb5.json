@@ -1,0 +1,54 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 475000,
+  "pot": 175000,
+  "call_amount": 25000,
+  "hand": [
+    "Ah",
+    "4s"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 2,
+  "hero_position": "SB",
+  "opponents": 3,
+  "inferred_bb": 50000,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    1,
+    2,
+    3
+  ],
+  "seat_actions": {
+    "1": "CALL",
+    "2": "CALL"
+  },
+  "seat_stacks": {
+    "0": 1015300,
+    "1": 623000,
+    "2": 444840,
+    "3": 1537655
+  },
+  "seat_bets": {
+    "1": 50000,
+    "2": 50000,
+    "3": 50000
+  },
+  "visible_buttons": [
+    "bet",
+    "call",
+    "fold",
+    "settings"
+  ]
+}

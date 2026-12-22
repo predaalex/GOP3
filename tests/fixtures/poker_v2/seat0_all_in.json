@@ -1,0 +1,120 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 112500,
+  "pot": 994071,
+  "call_amount": 112500,
+  "hand": [
+    "Ks",
+    "6d"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 1,
+  "hero_position": "BB",
+  "opponents": 2,
+  "inferred_bb": 12500,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    0,
+    3
+  ],
+  "seat_actions": {
+    "0": "ALL_IN",
+    "1": "CALL",
+    "2": "FOLD",
+    "3": "RAISE"
+  },
+  "seat_stacks": {
+    "0": 0,
+    "1": 151402,
+    "2": 266650,
+    "3": 356575
+  },
+  "seat_bets": {
+    "1": 473598,
+    "3": 28125
+  },
+  "visible_buttons": [
+    "all_in",
+    "call",
+    "call_all_in",
+    "fold",
+    "raise_all_in",
+    "settings"
+  ],
+  "decision": {
+    "status": "acted",
+    "hand_id": 1,
+    "turn_index": 1,
+    "validation_errors": [],
+    "mode": "cash_5max",
+    "street": "PREFLOP",
+    "position": "BB",
+    "players_behind": 0,
+    "hand": [
+      "Ks",
+      "6d"
+    ],
+    "canonical_hand": "K6o",
+    "board": [],
+    "hand_role": "air",
+    "board_wetness": 0.35,
+    "opponents": 2,
+    "pot": 994071,
+    "call_amount": 112500,
+    "my_money": 112500,
+    "effective_stack": 112500,
+    "inferred_bb": 12500,
+    "spr": 0.0,
+    "equity_win": 0.243,
+    "equity_tie_share": 0.0118,
+    "equity_total": 0.2548,
+    "equity_method": "range_monte_carlo",
+    "realization_factor": 1.0,
+    "realized_equity": 0.2548,
+    "action": "call",
+    "amount": 112500,
+    "raise_to": 112500,
+    "preset": null,
+    "ev": 169429.7,
+    "ev_check_or_call": 169429.7,
+    "preset_evs": {
+      "fold": 0.0,
+      "call": 169429.7
+    },
+    "opponent_ranges": [
+      "top_79.1pct",
+      "top_21.0pct"
+    ],
+    "notes": [
+      "preflop_3bet_gate: top_pct=50.8% > 3bet_cap=8.5%"
+    ],
+    "description": "CALL ALL-IN 112500 | EV=169430 (eq=25.5%, odds=10.2%)",
+    "execution": {
+      "succeeded": true,
+      "verified_turn_complete": true,
+      "dry_run": false,
+      "clicks": [
+        [
+          "call",
+          [
+            1227,
+            873
+          ]
+        ]
+      ],
+      "notes": ""
+    }
+  }
+}

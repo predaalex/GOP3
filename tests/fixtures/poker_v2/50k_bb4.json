@@ -1,0 +1,117 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 450000,
+  "pot": 125000,
+  "call_amount": 0,
+  "hand": [
+    "Ts",
+    "Kh"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 0,
+  "hero_position": "UTG",
+  "opponents": 4,
+  "inferred_bb": 50000,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "seat_actions": {},
+  "seat_stacks": {
+    "0": 2508500,
+    "1": 887000,
+    "2": 139000,
+    "3": 1420655
+  },
+  "seat_bets": {
+    "1": 25000,
+    "2": 50000
+  },
+  "visible_buttons": [
+    "call",
+    "check",
+    "fold",
+    "raise",
+    "settings"
+  ],
+  "decision": {
+    "status": "acted",
+    "hand_id": 1,
+    "turn_index": 1,
+    "validation_errors": [],
+    "mode": "cash_5max",
+    "street": "PREFLOP",
+    "position": "UNKNOWN",
+    "players_behind": 4,
+    "hand": [
+      "Ts",
+      "Kh"
+    ],
+    "canonical_hand": "KTo",
+    "board": [],
+    "hand_role": "air",
+    "board_wetness": 0.35,
+    "opponents": 4,
+    "pot": 125000,
+    "call_amount": 0,
+    "my_money": 450000,
+    "effective_stack": 450000,
+    "inferred_bb": 50000,
+    "spr": 3.6,
+    "equity_win": 0.2407,
+    "equity_tie_share": 0.0134,
+    "equity_total": 0.2541,
+    "equity_method": "range_monte_carlo",
+    "realization_factor": 0.82,
+    "realized_equity": 0.2083,
+    "action": "check",
+    "amount": 0,
+    "raise_to": 0,
+    "preset": null,
+    "ev": 26043.54,
+    "ev_check_or_call": 26043.54,
+    "preset_evs": {
+      "check": 26043.54
+    },
+    "opponent_ranges": [
+      "top_82.1pct",
+      "top_79.1pct",
+      "top_79.1pct",
+      "top_82.1pct"
+    ],
+    "notes": [
+      "preflop_check_discipline: top_pct=18.4% > iso_cap=11.0%"
+    ],
+    "description": "CHECK | EV=26044",
+    "execution": {
+      "succeeded": true,
+      "verified_turn_complete": true,
+      "dry_run": false,
+      "clicks": [
+        [
+          "check",
+          [
+            932,
+            875
+          ]
+        ]
+      ],
+      "notes": ""
+    }
+  }
+}

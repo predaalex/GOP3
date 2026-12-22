@@ -54,6 +54,6 @@ def left_click_middle_template(
 
 def move_to_window_corner(window) -> None:
     """Park the mouse cursor near the top-left of the game window without hitting (0, 0) failsafe."""
-    x = max(10, window.left + 10)
-    y = max(10, window.top + 10)
+    x = max(40, window.left + 40)
+    y = max(40, window.top + 40)
     pydirectinput.moveTo(x, y)

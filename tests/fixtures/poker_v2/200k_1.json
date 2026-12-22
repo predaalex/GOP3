@@ -1,0 +1,62 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 1800000,
+  "pot": 13165742,
+  "call_amount": 1800000,
+  "hand": [
+    "6s",
+    "Jh"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 4,
+  "hero_position": "BTN",
+  "opponents": 3,
+  "inferred_bb": 200000,
+  "occupied_seats": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "active_seats": [
+    0,
+    2,
+    3
+  ],
+  "seat_actions": {
+    "0": "ALL_IN",
+    "1": "FOLD",
+    "2": "ALL_IN",
+    "3": "CALL"
+  },
+  "seat_stacks": {
+    "0": 0,
+    "1": 5803500,
+    "2": 0,
+    "3": 1600000
+  },
+  "seat_bets": {
+    "0": 2803500,
+    "2": 9962242,
+    "3": 200000
+  },
+  "visible_buttons": [
+    "all_in",
+    "bet",
+    "call",
+    "call_all_in",
+    "confirm",
+    "fold",
+    "raise",
+    "raise_12",
+    "raise_all_in",
+    "settings"
+  ]
+}

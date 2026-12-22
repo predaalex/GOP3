@@ -134,6 +134,34 @@ def _wait_for_hit_button(
         time.sleep(0.3)
     return None
 
+def _wait_for_stand_button(
+    game_window,
+    extractor: BlackjackExtractor,
+    timeout_s: float = 5.0,
+) -> Optional[Any]:
+    """Poll until the STAND button is visible (split animation finished), or return None."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        img = grab_window_bgr(game_window)
+        if extractor.has_stand_button(img):
+            return img
+        time.sleep(0.3)
+    return None
+
+def _wait_for_double_button(
+    game_window,
+    extractor: BlackjackExtractor,
+    timeout_s: float = 5.0,
+) -> Optional[Any]:
+    """Poll until the DOUBLE button is visible (split animation finished), or return None."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        img = grab_window_bgr(game_window)
+        if extractor.has_double_button(img):
+            return img
+        time.sleep(0.3)
+    return None
+
 
 def _active_split_coords(game_image, layout) -> Tuple[Rect, str]:
     """Return (coords, stage) for whichever split hand is brighter (currently active)."""
@@ -160,9 +188,15 @@ def _play_split_hand(
 ) -> None:
     layout = extractor.layout
     while True:
-        game_image = _wait_for_hit_button(game_window, extractor, timeout_s=4.0)
+        game_image = _wait_for_hit_button(game_window, extractor, timeout_s=1.0)
+        if game_image is None:
+            game_image = _wait_for_stand_button(game_window, extractor, timeout_s=1.0)
+        if game_image is None:
+            game_image = _wait_for_double_button(game_window, extractor, timeout_s=1.0)
+
         if game_image is None:
             _log(f"Split hand {stage}: HIT button not visible, moving on.")
+            cv.imwrite(f"bj_split_{stage}_hit_not_visible", grab_window_bgr(game_window))
             break
 
         try:
@@ -250,7 +284,7 @@ def run(config: AppConfig | None = None, save_examples: bool = False) -> None:
                 _log("CLOSED AD")
 
             if extractor.has_bet_prompt(game_image):
-                left_click(game_window, layout.split_button)
+                left_click(game_window, layout.stand_button)
 
             elif extractor.has_hit_button(game_image):
                 active_roi = layout.player_value
