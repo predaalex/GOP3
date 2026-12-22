@@ -80,6 +80,11 @@ pytest -v
 ## Important Technical Notes & Known Quirks (For Future Sessions)
 
 - **5-Max Seat Ring (Clockwise)**: `Seat 3 (Bottom-Left) → Seat 0 (Top-Left) → Seat 1 (Top-Right) → Seat 2 (Bottom-Right) → Seat 4 (Hero)`.
+- **Hero Position vs. Dealer `(D)`**:
+  - Possible `Position` values: `BTN`, `SB`, `BB`, `UTG`, `CO`, and `UNKNOWN` (when `(D)` is not detected).
+  - Empty seats are skipped and positions are assigned clockwise from `(D)` by occupied table size: **5-max** `(BTN, SB, BB, UTG, CO)`, **4-max** `(BTN, SB, BB, CO)`, **3-max** `(BTN, SB, BB)`, **2-max / HU** `(BTN, BB)`.
+  - Full 5-max mapping: `D=4 → BTN`, `D=2 → SB`, `D=1 → BB`, `D=0 → UTG`, `D=3 → CO`.
+  - `detect_dealer_seat` runs a **table-wide** template search (`DEALER_TABLE_SEARCH_ROI = ((340, 200), (1300, 700))`) and assigns the peak to the nearest seat anchor (`<= 220px`), so `(D)` detection is resilient to per-seat or theme shifts.
 - **Swapped Hole-Card Suit Templates**: `cards_v2/left/rank/` and `cards_v2/right/rank/` have `c.png` (Spade image) and `s.png` (Club image) **swapped**, whereas `cards_v2/flop/rank/` is normal. `card_validator.py` applies `HOLE_CARD_SUIT_REMAP` (`c ↔ s`) automatically so v1 assets remain untouched.
 - **Board `10` Template & Red-on-Red Contrast**: `cards_v2/flop/value/T.png` is installed (non-1-char filenames are ignored). `card_validator.py` uses `min(B,G,R)` ink contrast + `6px` white border padding + RGB red/black suit filtering + GOP3 hand-rank badge sanity checking (e.g. fixing red `3♦` turn match from `0.667` to `0.998`).
 - **Seat Stack & Action Badge OCR**:
@@ -124,16 +129,16 @@ python -m gop3.games.poker.v2.fixture_tools promote "<capture_folder>" --name <d
 
 ### Target Frames to Gather (Skip Redundant Pot/Money Variants)
 
-Current verified fixtures in `tests/fixtures/poker_v2/`: `50k_bb1.png`, `50k_bb2.png`, `50k_bb3.png`, `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
+Current verified fixtures in `tests/fixtures/poker_v2/`: `50k_bb1.png`, `50k_bb2.png`, `50k_bb3.png`, `50k_bb4.png`, `50k_bb5.png`, `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
 
 1. **Empty chairs**:
    - [ ] Seat 0 (Top-Left) empty chair
    - [x] Seat 1 (Top-Right) empty chair *(covered in `3051478_400000_0.png`)*
    - [ ] Seat 2 (Bottom-Right) empty chair
    - [x] Seat 3 (Bottom-Left) empty chair *(covered in `seat1_39600.png`)*
-2. **Dealer `(D)` puck** *(Seats 1, 3, and Hero already covered)*:
-   - [ ] Dealer `(D)` at Seat 0 (Top-Left) *(note: visible in `seat1_39600.png` near `(535, 262)`, above current `y=330..410` ROI — needs calibration)*
-   - [ ] Dealer `(D)` at Seat 2 (Bottom-Right)
+2. **Dealer `(D)` puck** *(all 5 seats now covered)*:
+   - [x] Dealer `(D)` at Seat 0 (Top-Left) *(covered in `50k_bb4.png` & `seat1_39600.png`)*
+   - [x] Dealer `(D)` at Seat 2 (Bottom-Right) *(covered in `50k_bb5.png`)*
 3. **Street & action UI gaps**:
    - [ ] 1–2 **River** (5-card board) frames
    - [ ] 1 open **Raise / Bet drawer** frame showing `1/2`, `3/4`, `POT`, `ALL IN` presets (and confirm button if shown)
@@ -164,7 +169,7 @@ Current verified fixtures in `tests/fixtures/poker_v2/`: `50k_bb1.png`, `50k_bb2
 - [ ] **Royal Poker (`royal_poker`)** — 20-card deck (`T, J, Q, K, A` only), adjusted hand rankings / exact combinatorial equity engine, Royal-specific preflop ranges and postflop sizing, plus unit tests and Royal arena benchmark.
 
 ### 2. Vision, Telemetry & Live Polish
-- [ ] **Calibrate Seat 0 `(D)` dealer puck ROI** — `seat1_39600.png` shows Seat 0 `(D)` near `(535, 262)`, slightly above current `SEAT_ROIS[0].dealer_zone = ((445, 330), (530, 410))`; update ROI and add regression assertion.
+- [x] **Calibrate Seat 0 `(D)` dealer puck ROI** — calibrated all 5 seat `dealer_zone` anchors and replaced per-box search with generalized table-wide search + nearest-seat anchor assignment (`50k_bb4.png`, `50k_bb5.png`).
 - [ ] **Collect & promote remaining `F9` real-table fixtures** — empty Seats 0 & 2, River 5-card boards, open Raise preset drawer, `K`/`M` opponent stacks, and stocking menu transitions.
 - [ ] **Live end-to-end verification of Profit Stocking** — verify the full 4-click table switch (`settings -> leave -> switch_table -> play`) on a live table.
 - [ ] **Empirical fold-equity / strategy calibrator** — offline script fitting `continue_prob` & villain tendencies from accumulated `logs/poker_v2/*/decisions_*.jsonl` and `logs/poker_v2/opponents_db.json`.

@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import cv2 as cv
+import numpy as np
 import pytest
 
 from gop3.config import PROJECT_ROOT
 from gop3.games.poker.v2.logging_utils import PokerV2Logger
 from gop3.games.poker.v2.ocr_v2 import PokerOCRV2
 from gop3.games.poker.v2.state import HERO_SEAT_ID, OpponentAction, Position, Street
-from gop3.games.poker.v2.telemetry import PokerTelemetryExtractorV2
+from gop3.games.poker.v2.telemetry import HERO_DEALER_ZONE_ROI, SEAT_ROIS, PokerTelemetryExtractorV2
 
 TABLE_FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "poker_table"
 BUTTON_FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "poker_buttons"
@@ -127,3 +128,26 @@ def test_telemetry_hero_dealer_button_and_heads_up_on_980000(
     assert state.opponents == 1
     assert state.hero_street_bet == 20_000
     assert state.inferred_bb == 20_000
+
+
+def test_detect_dealer_seat_handles_shifted_puck_near_every_seat(
+    shared_telemetry: PokerTelemetryExtractorV2,
+) -> None:
+    """Table-wide search + nearest-seat anchor finds `(D)` across all 5 seats even if shifted outside the ROI."""
+    tpl = shared_telemetry.dealer_template
+    assert tpl is not None
+    th, tw = tpl.shape[:2]
+
+    anchors = [(s.seat_id, s.dealer_zone) for s in SEAT_ROIS] + [(HERO_SEAT_ID, HERO_DEALER_ZONE_ROI)]
+    for expected_seat, ((zx1, zy1), (zx2, zy2)) in anchors:
+        canvas = np.full((942, 1624), 40, dtype=np.uint8)
+        # Shift 50px right/down to simulate a layout/theme offset outside the nominal box
+        cx = int(0.5 * (zx1 + zx2)) + 50
+        cy = int(0.5 * (zy1 + zy2)) + 50
+        x1 = cx - tw // 2
+        y1 = cy - th // 2
+        canvas[y1 : y1 + th, x1 : x1 + tw] = tpl
+
+        seat, score = shared_telemetry.detect_dealer_seat(canvas)
+        assert seat == expected_seat
+        assert score > 0.99

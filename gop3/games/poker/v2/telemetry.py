@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,7 +68,7 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
         stack=((414, 173), (558, 208)),
         action_badge=((352, 204), (465, 246)),
         bet_pill=((515, 282), (655, 355)),
-        dealer_zone=((445, 330), (530, 410)),
+        dealer_zone=((490, 220), (582, 308)),
     ),
     # Seat 1: Top-Right
     SeatROIs(
@@ -79,7 +80,7 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
         stack=((1098, 173), (1245, 208)),
         action_badge=((1035, 204), (1150, 246)),
         bet_pill=((960, 282), (1095, 355)),
-        dealer_zone=((1105, 330), (1185, 410)),
+        dealer_zone=((1102, 330), (1192, 420)),
     ),
     # Seat 2: Bottom-Right
     SeatROIs(
@@ -91,7 +92,7 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
         stack=((1248, 544), (1395, 578)),
         action_badge=((1175, 573), (1305, 616)),
         bet_pill=((970, 485), (1105, 562)),
-        dealer_zone=((1095, 468), (1175, 545)),
+        dealer_zone=((1007, 563), (1097, 653)),
     ),
     # Seat 3: Bottom-Left
     SeatROIs(
@@ -103,12 +104,14 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
         stack=((270, 544), (412, 578)),
         action_badge=((208, 573), (325, 616)),
         bet_pill=((520, 485), (655, 562)),
-        dealer_zone=((450, 468), (530, 545)),
+        dealer_zone=((445, 464), (535, 554)),
     ),
 )
 
 HERO_BET_PILL_ROI: Rect = ((745, 505), (875, 560))
-HERO_DEALER_ZONE_ROI: Rect = ((680, 595), (750, 665))
+HERO_DEALER_ZONE_ROI: Rect = ((670, 587), (760, 677))
+DEALER_TABLE_SEARCH_ROI: Rect = ((340, 200), (1300, 700))
+DEALER_MAX_ANCHOR_DIST_PX: float = 220.0
 
 
 _ALL_IN_BADGE_RE = re.compile(r"A[LI1]{1,2}\s*[IY1LM]N")
@@ -324,30 +327,60 @@ class PokerTelemetryExtractorV2:
         return self._dealer_template
 
     def detect_dealer_seat(self, game_window_image: np.ndarray) -> Tuple[Optional[int], float]:
-        """Locate which seat (0..3 or 4=Hero) holds the `(D)` dealer button puck."""
+        """Locate which seat (0..3 or 4=Hero) holds the `(D)` dealer button puck via table-wide search."""
         tpl = self.dealer_template
         if tpl is None:
             return None, 0.0
         gray = to_grayscale(game_window_image)
+        h, w = gray.shape[:2]
+        th, tw = tpl.shape[:2]
+
+        (rx1, ry1), (rx2, ry2) = DEALER_TABLE_SEARCH_ROI
+        x1 = max(0, rx1)
+        y1 = max(0, ry1)
+        x2 = min(w, rx2)
+        y2 = min(h, ry2)
+        search_crop = gray[y1:y2, x1:x2]
+        if search_crop.shape[0] < th or search_crop.shape[1] < tw:
+            return None, 0.0
+
+        res = cv.matchTemplate(search_crop, tpl, cv.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv.minMaxLoc(res)
+        best_score = float(max_val)
+        cx = x1 + max_loc[0] + tw // 2
+        cy = y1 + max_loc[1] + th // 2
+
+        if best_score < self.dealer_threshold:
+            if self.logger is not None:
+                self.logger.debug(
+                    f"[DEALER] Not detected above {self.dealer_threshold:.2f} (peak={best_score:.3f}, pos=({cx}, {cy}))"
+                )
+            return None, best_score
+
         zones: List[Tuple[int, Rect]] = [(s.seat_id, s.dealer_zone) for s in SEAT_ROIS] + [
             (HERO_SEAT_ID, HERO_DEALER_ZONE_ROI)
         ]
         best_seat: Optional[int] = None
-        best_score = 0.0
-        for seat_id, zone in zones:
-            crop = extract_roi(gray, zone)
-            sc = match_template_score(crop, tpl)
-            if sc > best_score:
-                best_score = sc
+        min_dist = float("inf")
+        for seat_id, ((zx1, zy1), (zx2, zy2)) in zones:
+            zcx = 0.5 * (zx1 + zx2)
+            zcy = 0.5 * (zy1 + zy2)
+            dist = math.hypot(cx - zcx, cy - zcy)
+            if dist < min_dist:
+                min_dist = dist
                 best_seat = seat_id
 
-        if best_score < self.dealer_threshold:
+        if min_dist > DEALER_MAX_ANCHOR_DIST_PX or best_seat is None:
             if self.logger is not None:
-                self.logger.debug(f"[DEALER] Not detected above {self.dealer_threshold:.2f} (peak={best_score:.3f})")
+                self.logger.debug(
+                    f"[DEALER] Peak rejected as stray (score={best_score:.3f}, pos=({cx}, {cy}), dist={min_dist:.1f}px)"
+                )
             return None, best_score
 
         if self.logger is not None:
-            self.logger.debug(f"[DEALER] Detected at seat={best_seat} (score={best_score:.3f})")
+            self.logger.debug(
+                f"[DEALER] Detected at seat={best_seat} (score={best_score:.3f}, pos=({cx}, {cy}), dist={min_dist:.1f}px)"
+            )
         return best_seat, best_score
 
     def _is_seat_nameplate_present(
