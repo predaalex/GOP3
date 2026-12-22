@@ -1,0 +1,48 @@
+{
+  "notes": "Auto-captured by --debug-turns.",
+  "my_money": 500000,
+  "pot": 75000,
+  "call_amount": 50000,
+  "hand": [
+    "6d",
+    "9c"
+  ],
+  "board": [
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "hand_rank_label": "HIGH CARD",
+  "dealer_seat": 3,
+  "hero_position": "CO",
+  "opponents": 3,
+  "inferred_bb": 50000,
+  "occupied_seats": [
+    0,
+    2,
+    3
+  ],
+  "active_seats": [
+    0,
+    2,
+    3
+  ],
+  "seat_actions": {},
+  "seat_stacks": {
+    "0": 425000,
+    "2": 1236083,
+    "3": 1799544
+  },
+  "seat_bets": {
+    "0": 25000,
+    "2": 50000
+  },
+  "visible_buttons": [
+    "call",
+    "fold",
+    "raise",
+    "settings"
+  ]
+}

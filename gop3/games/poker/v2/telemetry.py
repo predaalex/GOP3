@@ -263,12 +263,13 @@ def infer_big_blind_and_min_raise(
 
 
 def _has_bet_pill_graphic(crop_bgr: np.ndarray) -> bool:
-    """Quick pixel pre-filter: GOP3 street bet pills are bright yellow, green, red, or gray rounded capsules."""
+    """Contrast-based pre-filter detecting bright, red (ALL IN), and dimmed (FOLD) bet pills while rejecting flat felt."""
     if crop_bgr.size == 0:
         return False
     gray = to_grayscale(crop_bgr)
-    # Bet pills have dark or bright digits inside a high-contrast pill (>15% bright pixels > 165)
-    return float(np.mean(gray > 165)) > 0.10
+    p98_p2 = float(np.percentile(gray, 98) - np.percentile(gray, 2))
+    std = float(np.std(gray))
+    return p98_p2 >= 90.0 and std >= 22.0
 
 
 class PokerTelemetryExtractorV2:

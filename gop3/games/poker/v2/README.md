@@ -83,8 +83,10 @@ pytest -v
 - **Swapped Hole-Card Suit Templates**: `cards_v2/left/rank/` and `cards_v2/right/rank/` have `c.png` (Spade image) and `s.png` (Club image) **swapped**, whereas `cards_v2/flop/rank/` is normal. `card_validator.py` applies `HOLE_CARD_SUIT_REMAP` (`c ↔ s`) automatically so v1 assets remain untouched.
 - **Board `10` Template & Red-on-Red Contrast**: `cards_v2/flop/value/T.png` is installed (non-1-char filenames are ignored). `card_validator.py` uses `min(B,G,R)` ink contrast + `6px` white border padding + RGB red/black suit filtering + GOP3 hand-rank badge sanity checking (e.g. fixing red `3♦` turn match from `0.667` to `0.998`).
 - **Seat Stack & Action Badge OCR**:
-  - `seat{sid}_stack` runs `raw_3x` primary (`threshold_first=False, thresh_min_val=200`) to avoid avatar-edge bleed on white chip text (e.g. `112,500`).
-  - `ocr_v2.py` merges same-line split thousands groups via `_merge_adjacent_chip_tokens` (e.g. `'39' + '600' → '39,600'`, `'112' + '500' → '112,500'`, `'400' + '000' → '400,000'`), drops `<0.25` noise boxes during merging, and filters `<0.35` detections whenever any candidate has `≥0.45` confidence (preventing 2%-conf `'374'` from beating 100%-conf `'0'`).
+  - `seat{sid}_stack` runs `raw_3x` primary (`threshold_first=False, thresh_min_val=200`), followed by an adaptive brightness pass (`rel_thr = max(60, int(p50 + 0.55 * (p99 - p50)))`) for dimmed folded seats and a fixed-threshold fallback.
+  - `read_chip_roi` uses quality-scored multi-pass consensus (`_score_chip_candidate`): it short-circuits on Pass 1 only when the read is clean (`conf >= 0.85`, valid thousands grouping, no leading zero, no unmerged high-conf sibling).
+  - `ocr_v2.py` merges same-line split thousands groups via `_merge_adjacent_chip_tokens` including 4-digit left groups (e.g. `'1236' + '083' → '1236,083'`), drops `<0.25` noise boxes and tiny low-confidence comma debris (`height < 0.45 * max_h` and `conf < 0.45`), and filters `<0.35` detections whenever any candidate has `≥0.45` confidence.
+  - `_has_bet_pill_graphic` uses contrast (`p98 - p2 >= 90` and `std >= 22`) so red `ALL IN` and dimmed `FOLD` bet pills are read while flat table felt is skipped.
   - `parse_opponent_action_badge` tolerates OCR misreads of `ALL IN` (`ALIIN`, `ALLYN`, etc.) plus a fallback inferring `ALL_IN` when `has_cards and stack == 0 and bet > 0`.
 - **Empty-Chair Pre-Filter**: `telemetry.py` checks nameplate white-text density (`white160 > 0.08`) or red level badge (`r - g > 70`) so ghost cards left on vacated chairs are never counted as live opponents.
 - **Three-Dots Menu Offset**: `resources/settings_button.png` (`144x65`) contains both the three vertical dots (`⋮`, left) and the exit door (right); `executor_v2.py` clicks `(34, 30)` explicitly.
@@ -122,7 +124,7 @@ python -m gop3.games.poker.v2.fixture_tools promote "<capture_folder>" --name <d
 
 ### Target Frames to Gather (Skip Redundant Pot/Money Variants)
 
-Current verified fixtures in `tests/fixtures/poker_v2/`: `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
+Current verified fixtures in `tests/fixtures/poker_v2/`: `50k_bb1.png`, `50k_bb2.png`, `50k_bb3.png`, `seat0_all_in.png`, `seat1_39600.png`, `seat1_stack_112500.png`, `seat2_stack_0.png`.
 
 1. **Empty chairs**:
    - [ ] Seat 0 (Top-Left) empty chair

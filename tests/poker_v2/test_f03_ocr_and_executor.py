@@ -18,6 +18,7 @@ from gop3.games.poker.v2.ocr_v2 import (
     PokerOCRV2,
     _merge_adjacent_chip_tokens,
     _pick_best_scored_detection,
+    _score_chip_candidate,
 )
 from tests.test_poker_extraction import discover_poker_fixtures, parse_fixture_filename
 
@@ -195,3 +196,35 @@ def test_merge_adjacent_chip_tokens_recombines_split_thousands() -> None:
 
     # 5) High-confidence short token ('0', 1.0) must beat low-confidence longer noise ('374', 0.02)
     assert _pick_best_scored_detection([("374", 0.02), ("0", 1.0)]) == ("0", 1.0)
+
+    # 6) 4-digit left group (dropped first comma on 7-digit stack) still merges with 3-digit right group
+    split_7digit = [
+        (_box(18, 178, y1=10, y2=90), "1236", 1.0),
+        (_box(172, 292, y1=12, y2=84), "083", 1.0),
+    ]
+    assert _merge_adjacent_chip_tokens(split_7digit) == [("1236,083", 1.0)]
+
+    # 7) Tiny low-confidence comma fragment between thousands groups is dropped before merging
+    with_comma_debris = [
+        (_box(14, 133, y1=9, y2=86), "687", 0.69),
+        (_box(119, 137, y1=57, y2=83), "3", 0.38),
+        (_box(127, 243, y1=11, y2=83), "333", 1.0),
+    ]
+    assert _merge_adjacent_chip_tokens(with_comma_debris) == [("687,333", 0.69)]
+
+
+def test_score_chip_candidate_ranks_clean_over_malformed_and_leading_zero() -> None:
+    s_bad_fmt, clean_bad_fmt = _score_chip_candidate("901,5008", 0.42, [("901,5008", 0.42)])
+    s_good_fmt, clean_good_fmt = _score_chip_candidate("901,500", 1.0, [("901,500", 1.0)])
+    assert s_good_fmt > s_bad_fmt
+    assert clean_bad_fmt is False
+    assert clean_good_fmt is True
+
+    s_leading_zero, clean_lz = _score_chip_candidate("0735", 0.79, [("0735", 0.79)])
+    s_full_million, clean_fm = _score_chip_candidate("1,735,544", 0.77, [("1,735,544", 0.77)])
+    assert s_full_million > s_leading_zero
+    assert clean_lz is False
+    assert clean_fm is False  # conf 0.77 < 0.85 -> still lets fallback pass confirm
+
+    _s_sib, clean_sib = _score_chip_candidate("1687", 0.92, [("1687", 0.92), ("333", 1.0)])
+    assert clean_sib is False

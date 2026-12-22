@@ -44,8 +44,10 @@ class OCRReadResult:
         return self.value is not None
 
 
-_LEFT_GROUP_RE = re.compile(r"^\d{1,3}(?:[,.]\d{3})*$")
+_LEFT_GROUP_RE = re.compile(r"^\d{1,4}(?:[,.]\d{3})*$")
 _RIGHT_GROUP_RE = re.compile(r"^\d{3}(?:[,.]\d{3})*$")
+_STRICT_THOUSANDS_RE = re.compile(r"^(?:0|[1-9]\d{0,2}(?:[,.]\d{3})*)$")
+_HAS_SUFFIX_RE = re.compile(r"[kmbKMB]$")
 
 
 def _merge_adjacent_chip_tokens(
@@ -68,6 +70,10 @@ def _merge_adjacent_chip_tokens(
     boxes.sort(key=lambda b: b[0])
     if any(b[5] >= 0.30 for b in boxes):
         boxes = [b for b in boxes if b[5] >= 0.25]
+    if boxes:
+        max_h = max(b[3] for b in boxes)
+        if any(b[5] >= 0.60 and b[3] >= 0.60 * max_h for b in boxes):
+            boxes = [b for b in boxes if not (b[3] < 0.45 * max_h and b[5] < 0.45)]
     merged: List[Tuple[str, float]] = []
     if not boxes:
         return merged
@@ -120,6 +126,37 @@ def _pick_best_scored_detection(
         pool = [item for item in pool if item[1] >= 0.35]
     best_text, best_prob = max(pool, key=lambda item: (len(item[0]), item[1]))
     return best_text, float(best_prob)
+
+
+def _score_chip_candidate(
+    chosen: str,
+    conf: float,
+    detections: Sequence[Tuple[str, float]],
+) -> Tuple[float, bool]:
+    """Score a parsed chip OCR candidate across passes and report whether it is clean enough to short-circuit."""
+    tok = chosen.strip().rstrip(",.")
+    has_suffix = bool(_HAS_SUFFIX_RE.search(tok))
+    digits = re.sub(r"\D", "", tok)
+    malformed_sep = False
+    if not has_suffix and ("," in tok or "." in tok):
+        parts = re.split(r"[,.]+", tok)
+        if any(len(p) != 3 for p in parts[1:]):
+            malformed_sep = True
+    leading_zero = (not has_suffix) and len(digits) > 1 and digits[0] == "0"
+    valid_sibs = [t for t, p in detections if p >= 0.50 and parse_chip_amount(t) is not None]
+    unmerged_sib = len(valid_sibs) > 1
+    strict_fmt = bool(_STRICT_THOUSANDS_RE.match(tok))
+    score = conf
+    if strict_fmt:
+        score += 0.35
+    if malformed_sep:
+        score -= 0.50
+    if leading_zero:
+        score -= 0.45
+    if unmerged_sib:
+        score -= 0.35
+    is_clean = (conf >= 0.85) and (not malformed_sep) and (not leading_zero) and (not unmerged_sib)
+    return float(score), is_clean
 
 
 class PokerOCRV2:
@@ -189,6 +226,10 @@ class PokerOCRV2:
             res = OCRReadResult(stage=stage, value=None, chosen_text="", confidence=0.0, roi_coords=roi_coords)
             return res
 
+        p50 = float(np.percentile(crop, 50))
+        p99 = float(np.percentile(crop, 99))
+        rel_thr = max(60, int(p50 + 0.55 * (p99 - p50)))
+
         primary_allow = "0123456789,./BMKbmk" if allow_suffixes_primary else "0123456789,."
         passes: List[Tuple[str, np.ndarray, str]] = []
         if threshold_first:
@@ -202,23 +243,42 @@ class PokerOCRV2:
             p2_img = cv.resize(crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
             passes.append((f"thresh_{thresh_min_val}_3x", p1_img, primary_allow))
             passes.append(("raw_3x_fallback", p2_img, "0123456789,./BMKbmk"))
+            if abs(rel_thr - thresh_min_val) >= 10:
+                p3_img = cv.resize(
+                    preprocess_for_easyocr(crop, min_val=rel_thr),
+                    None,
+                    fx=3,
+                    fy=3,
+                    interpolation=cv.INTER_CUBIC,
+                )
+                passes.append((f"adaptive_{rel_thr}_3x_fallback", p3_img, primary_allow))
         else:
             p1_img = cv.resize(crop, None, fx=3, fy=3, interpolation=cv.INTER_CUBIC)
             p2_img = cv.resize(
-                preprocess_for_easyocr(crop, min_val=thresh_min_val),
+                preprocess_for_easyocr(crop, min_val=rel_thr),
                 None,
                 fx=3,
                 fy=3,
                 interpolation=cv.INTER_CUBIC,
             )
             passes.append(("raw_3x", p1_img, primary_allow))
-            passes.append((f"thresh_{thresh_min_val}_3x_fallback", p2_img, "0123456789,./BMKbmk"))
+            passes.append((f"adaptive_{rel_thr}_3x", p2_img, primary_allow))
+            if abs(rel_thr - thresh_min_val) >= 10:
+                p3_img = cv.resize(
+                    preprocess_for_easyocr(crop, min_val=thresh_min_val),
+                    None,
+                    fx=3,
+                    fy=3,
+                    interpolation=cv.INTER_CUBIC,
+                )
+                passes.append((f"thresh_{thresh_min_val}_3x_fallback", p3_img, "0123456789,./BMKbmk"))
 
         last_detections: List[Tuple[str, float]] = []
         last_preproc: Optional[np.ndarray] = None
         last_pass = passes[0][0]
+        candidates: List[Tuple[float, int, str, float, List[Tuple[str, float]], str, np.ndarray]] = []
 
-        for pass_name, pre_img, allowlist in passes:
+        for idx, (pass_name, pre_img, allowlist) in enumerate(passes):
             detections = self._run_easyocr(pre_img, allowlist=allowlist, merge_chip_groups=True)
             chosen, conf = _pick_best_scored_detection(
                 detections,
@@ -230,30 +290,37 @@ class PokerOCRV2:
             last_pass = pass_name
 
             if parsed is not None:
-                elapsed = (time.perf_counter() - t0) * 1000.0
-                result = OCRReadResult(
+                score, is_clean = _score_chip_candidate(chosen, conf, detections)
+                candidates.append((score, parsed, chosen, conf, detections, pass_name, pre_img))
+                if idx == 0 and is_clean:
+                    break
+
+        if candidates:
+            _, parsed, chosen, conf, detections, pass_name, pre_img = max(candidates, key=lambda c: c[0])
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            result = OCRReadResult(
+                stage=stage,
+                value=parsed,
+                chosen_text=chosen,
+                confidence=conf,
+                detections=detections,
+                roi_coords=roi_coords,
+                pass_name=pass_name,
+                elapsed_ms=elapsed,
+                preprocessed_image=pre_img,
+            )
+            if self.logger is not None:
+                self.logger.log_ocr_read(
                     stage=stage,
-                    value=parsed,
-                    chosen_text=chosen,
-                    confidence=conf,
-                    detections=detections,
                     roi_coords=roi_coords,
-                    pass_name=pass_name,
+                    raw_detections=detections,
+                    chosen_text=chosen,
+                    parsed_value=parsed,
+                    confidence=conf,
                     elapsed_ms=elapsed,
-                    preprocessed_image=pre_img,
+                    pass_name=pass_name,
                 )
-                if self.logger is not None:
-                    self.logger.log_ocr_read(
-                        stage=stage,
-                        roi_coords=roi_coords,
-                        raw_detections=detections,
-                        chosen_text=chosen,
-                        parsed_value=parsed,
-                        confidence=conf,
-                        elapsed_ms=elapsed,
-                        pass_name=pass_name,
-                    )
-                return result
+            return result
 
         elapsed = (time.perf_counter() - t0) * 1000.0
         raw_joined = " ".join(t for t, _ in last_detections)
