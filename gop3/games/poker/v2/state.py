@@ -231,10 +231,11 @@ class RichTableState:
         if self.my_money is None:
             return self.pot
         hero_commit_cap = self.my_money + max(0, self.hero_street_bet or 0)
+        # Ignore physically impossible OCR outliers where a single seat's street_bet exceeds the entire pot
         unmatched_excess = sum(
             max(0, s.street_bet - hero_commit_cap)
             for s in self.seats
-            if s.street_bet is not None
+            if s.street_bet is not None and s.street_bet <= self.pot
         )
         return max(0, self.pot - unmatched_excess)
 

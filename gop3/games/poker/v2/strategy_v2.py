@@ -159,6 +159,12 @@ def compute_pot_relative_continue_prob(
         + (0.06 if facing_aggression else 0.0),
         profile.multiway_floor_cap + (0.08 if facing_aggression else 0.0),
     )
+    # Tiny-bet / pot-odds reality floor: GOP3 players rarely fold when getting huge pot odds
+    # (e.g. r=0.08 min-bet into 2.5M pot gives 13.5:1 -> ~93%+ continue, NOT 48%).
+    if r <= 0.25:
+        tiny_bet_floor = 1.0 - 0.85 * (r / (1.0 + r))
+        floor = max(floor, tiny_bet_floor)
+
     # GOP3 calling-station overbet decay (> 1.15x pot): softer decay with a realistic call floor
     # because recreational GOP3 opponents routinely call off short-stack jams.
     if r > 1.15:
@@ -166,7 +172,7 @@ def compute_pot_relative_continue_prob(
         base *= overbet_decay
         floor = max(0.22, floor * max(0.75, overbet_decay))
 
-    return _clamp(max(base, floor), 0.22, 0.95)
+    return _clamp(max(base, floor), 0.22, 0.96)
 
 
 def compute_equity_realization_factor(
@@ -298,9 +304,12 @@ def _build_active_opponent_ranges_and_caps(
             if eff_action in (OpponentAction.RAISE, OpponentAction.ALL_IN):
                 facing_aggression = True
 
+            raw_pot = float(state.pot or 0)
             if is_postflop:
-                pot_before_bet = max(bb, elig_pot - seat_bet)
-                bet_to_pot = (seat_bet / pot_before_bet) if seat_bet > 0 else (1.0 if eff_action == OpponentAction.ALL_IN else 0.0)
+                # Ignore impossible single-seat OCR bet spikes (> raw_pot) when computing bet-to-pot ratio
+                eff_seat_bet = seat_bet if (raw_pot <= 0 or seat_bet <= raw_pot) else 0.0
+                pot_before_bet = max(bb, elig_pot - eff_seat_bet)
+                bet_to_pot = (eff_seat_bet / pot_before_bet) if eff_seat_bet > 0 else (1.0 if eff_action == OpponentAction.ALL_IN else 0.0)
                 prior = _make_postflop_prior(eff_action)
                 rng: Union[HandRange, WeightedComboRange] = filter_range_for_board_action(
                     prior,
@@ -605,18 +614,29 @@ class PokerStrategyEngineV2:
                             allow_raises = False
                             notes.append(f"preflop_limp_gate: top_pct={top_pct:.1f}% > rfi_cap={iso_threshold:.1f}%")
         else:
-            # Postflop pot-control & multiway bluff gate
+            # Postflop pot-control & multiway/station bluff gate
             role = board_info.hero_role
-            if role in (HandRole.BLUFF_CATCHER, HandRole.WEAK_DRAW):
-                # Medium bluff-catchers & weak gutshots strongly prefer checking/calling over bloating the pot
-                if effective_call > 0 or n_opps >= 2:
+            if role == HandRole.WEAK_DRAW:
+                # Weak gutshots check/call rather than bloating the pot or barreling turn/river into stations
+                if effective_call > 0 or n_opps >= 2 or state.street != Street.FLOP or realized_eq < 0.28:
+                    allow_raises = False
+                    notes.append(f"postflop_pot_control: role={role.value} street={state.street.value} opps={n_opps}")
+            elif role == HandRole.BLUFF_CATCHER:
+                # Bluff-catchers check/call rather than bloating pots or bluffing river into calling stations
+                if effective_call > 0 or n_opps >= 2 or state.street == Street.RIVER:
                     allow_raises = False
                     notes.append(f"postflop_pot_control: role={role.value} opps={n_opps}")
             elif role == HandRole.AIR:
-                # Only allow pure c-bet bluffs heads-up on dry boards with initiative and 0 bet facing us
-                if not (effective_call == 0 and n_opps == 1 and board_info.wetness <= 0.40 and (has_init or state.players_behind == 0)):
+                # Only allow pure c-bet bluffs on a dry HU flop with genuine preflop initiative (never turn/river barrels)
+                if not (
+                    state.street == Street.FLOP
+                    and effective_call == 0
+                    and n_opps == 1
+                    and board_info.wetness <= 0.35
+                    and has_init
+                ):
                     allow_raises = False
-                    notes.append("postflop_no_spew_bluff: air blocked multiway/without dry HU spot")
+                    notes.append("postflop_no_spew_bluff: air blocked outside dry HU flop c-bet")
             elif role == HandRole.MEDIUM_SHOWDOWN and effective_call > 0:
                 # Facing a bet with medium single-pair showdown value -> call/fold rather than turning hand into a bluff
                 allow_raises = False

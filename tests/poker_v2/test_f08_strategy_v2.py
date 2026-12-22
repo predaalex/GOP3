@@ -431,3 +431,102 @@ def test_postflop_board_connected_ranges_and_wet_value_sizing() -> None:
     )
     dec_turn = engine.decide(facing_turn)
     assert any("board_turn_raise" in d for d in dec_turn.opponent_range_descriptions)
+
+
+def test_calling_station_continue_prob_tiny_bets_and_pot_sizes() -> None:
+    """Tiny bets (r=0.08) must never fabricate 50% fold equity; 0.5-1.0x pot stays GOP3 station-realistic."""
+    profile = get_mode_profile(GameMode.CASH_5MAX)
+    p_tiny = compute_pot_relative_continue_prob(
+        raise_extra=200_000.0, pot_after_call=2_500_000.0, foldable_opponents=1,
+        profile=profile, board_wetness=0.275, facing_aggression=False,
+    )
+    p_half = compute_pot_relative_continue_prob(
+        raise_extra=500_000.0, pot_after_call=1_000_000.0, foldable_opponents=1,
+        profile=profile, board_wetness=0.35, facing_aggression=False,
+    )
+    p_3q = compute_pot_relative_continue_prob(
+        raise_extra=750_000.0, pot_after_call=1_000_000.0, foldable_opponents=1,
+        profile=profile, board_wetness=0.35, facing_aggression=False,
+    )
+    p_pot = compute_pot_relative_continue_prob(
+        raise_extra=1_000_000.0, pot_after_call=1_000_000.0, foldable_opponents=1,
+        profile=profile, board_wetness=0.35, facing_aggression=False,
+    )
+
+    assert p_tiny >= 0.92, f"Expected tiny-bet continue >= 0.92, got {p_tiny}"
+    assert 0.60 <= p_half <= 0.85, f"Expected half-pot continue in [0.60, 0.85], got {p_half}"
+    assert 0.50 <= p_3q <= 0.78, f"Expected 3/4-pot continue in [0.50, 0.78], got {p_3q}"
+    assert 0.42 <= p_pot <= 0.70, f"Expected pot continue in [0.42, 0.70], got {p_pot}"
+    assert p_tiny > p_half > p_3q > p_pot
+
+
+def test_live_log_regressions_hands_1_3_and_11() -> None:
+    """Regressions from live log decisions_205455_cash_5max_3a3751.jsonl."""
+    engine = PokerStrategyEngineV2(equity_samples=4_000, seed=42)
+
+    # Hand 1: 76s OESD facing 700k into 5.7M with a bogus OCR street_bet spike (627M >> pot)
+    h1_state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=700_000,
+        pot=5_700_000,
+        call_amount=700_000,
+        hand=["6s", "7s"],
+        board=["8s", "9h", "Jc", "", ""],
+        opponents=1,
+        hero_position=Position.UTG,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=700_000,
+        seats=[
+            SeatTelemetry(
+                seat_id=0, is_occupied=True, has_cards=True,
+                stack=0, street_bet=627_000_000, last_action=OpponentAction.ALL_IN,
+            ),
+        ],
+    )
+    assert h1_state.hero_eligible_pot == 5_700_000
+    dec_h1 = engine.decide(h1_state)
+    assert dec_h1.game_action.action == PokerAction.CALL
+    assert all("110.00p" not in d for d in dec_h1.opponent_range_descriptions)
+
+    # Hand 3: 97s gutshot (WEAK_DRAW) on paired turn 6d Ts 6s Kd HU -> MUST CHECK, not barrel 3/4 pot
+    h3_state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_862_000,
+        pot=1_500_000,
+        call_amount=0,
+        hand=["7h", "9h"],
+        board=["6d", "Ts", "6s", "Kd", ""],
+        opponents=1,
+        hero_position=Position.SB,
+        players_behind=1,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=950_000, last_action=OpponentAction.NONE),
+        ],
+    )
+    dec_h3 = engine.decide(h3_state, hero_has_initiative=True)
+    assert dec_h3.board_analysis.hero_role == HandRole.WEAK_DRAW
+    assert dec_h3.game_action.action == PokerAction.CHECK
+
+    # Hand 11: KQo (AIR / K-high) on turn 9h 8d 3d 3c, 800k behind into 2.5M pot -> MUST CHECK, not min-bet bluff
+    h11_state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=800_000,
+        pot=2_500_000,
+        call_amount=0,
+        hand=["Kc", "Qs"],
+        board=["9h", "8d", "3d", "3c", ""],
+        opponents=1,
+        hero_position=Position.BB,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=800_000, last_action=OpponentAction.CHECK),
+        ],
+    )
+    dec_h11 = engine.decide(h11_state, hero_has_initiative=True)
+    assert dec_h11.board_analysis.hero_role == HandRole.AIR
+    assert dec_h11.game_action.action == PokerAction.CHECK
