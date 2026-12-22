@@ -222,14 +222,31 @@ class RichTableState:
         return remaining_after_call / float(pot_after_call)
 
     @property
+    def hero_eligible_pot(self) -> Optional[int]:
+        """Current pot minus any opponent street-bet excess above Hero's total possible commitment."""
+        if self.pot is None:
+            return None
+        if self.my_money is None:
+            return self.pot
+        hero_commit_cap = self.my_money + max(0, self.hero_street_bet or 0)
+        unmatched_excess = sum(
+            max(0, s.street_bet - hero_commit_cap)
+            for s in self.seats
+            if s.street_bet is not None
+        )
+        return max(0, self.pot - unmatched_excess)
+
+    @property
     def pot_odds(self) -> Optional[float]:
-        """Required break-even equity to call (`call / (pot + call)`)."""
-        if self.pot is None or self.call_amount is None:
+        """Required break-even equity to call (`effective_call / (hero_eligible_pot + effective_call)`)."""
+        elig_pot = self.hero_eligible_pot
+        if elig_pot is None or self.call_amount is None:
             return None
         if self.call_amount <= 0:
             return 0.0
-        denom = self.pot + self.call_amount
-        return (self.call_amount / float(denom)) if denom > 0 else 0.0
+        eff_call = min(self.call_amount, self.my_money) if self.my_money is not None else self.call_amount
+        denom = elig_pot + eff_call
+        return (eff_call / float(denom)) if denom > 0 else 0.0
 
     def validate(self) -> List[str]:
         """Run structural integrity checks and populate `self.validation_errors`."""
@@ -303,6 +320,7 @@ class RichTableState:
             "players_behind": self.players_behind,
             "my_money": self.my_money,
             "pot": self.pot,
+            "hero_eligible_pot": self.hero_eligible_pot,
             "call_amount": self.call_amount,
             "hero_street_bet": self.hero_street_bet,
             "inferred_bb": self.inferred_bb,

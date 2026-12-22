@@ -21,6 +21,8 @@ def test_game_mode_profiles_and_decks() -> None:
     assert cash.reloadable_chips is True
     assert cash.icm_risk_aversion == 0.0
     assert len(cash.deck) == 52
+    assert cash.rake_percent == 0.07
+    assert cash.rake_cap is None
     assert cash.fully_tuned is True
 
     royal = get_mode_profile(GameMode.ROYAL_POKER)
@@ -28,10 +30,12 @@ def test_game_mode_profiles_and_decks() -> None:
     assert royal.is_short_deck is True
     assert "9s" not in royal.deck
     assert "Ts" in royal.deck
+    assert royal.rake_percent == 0.0
 
     spin = get_mode_profile(GameMode.SPIN_AND_PLAY)
     assert spin.max_seats == 3
     assert spin.reloadable_chips is False
+    assert spin.rake_percent == 0.0
 
 
 def test_street_inference_and_validation() -> None:
@@ -108,3 +112,28 @@ def test_effective_stack_spr_and_empty_seat_filtering() -> None:
     assert upgraded.is_ready_for_decision
     assert upgraded.street == Street.PREFLOP
     assert upgraded.to_log_dict()["mode"] == "cash_5max"
+
+
+def test_hero_eligible_pot_caps_unmatched_all_in_excess() -> None:
+    """Replicates 200k_1.json: unmatched side-pot chips above Hero's stack must be excluded from eligible pot and pot odds."""
+    state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_800_000,
+        hero_street_bet=200_000,
+        pot=13_165_742,
+        call_amount=1_800_000,
+        hand=["6s", "Jh"],
+        board=["", "", "", "", ""],
+        opponents=3,
+        hero_position=Position.BTN,
+        inferred_bb=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=0, street_bet=2_803_500, last_action=OpponentAction.ALL_IN),
+            SeatTelemetry(seat_id=1, is_occupied=True, has_cards=False, stack=5_803_500, street_bet=None, last_action=OpponentAction.FOLD),
+            SeatTelemetry(seat_id=2, is_occupied=True, has_cards=True, stack=0, street_bet=9_962_242, last_action=OpponentAction.ALL_IN),
+            SeatTelemetry(seat_id=3, is_occupied=True, has_cards=True, stack=1_600_000, street_bet=200_000, last_action=OpponentAction.CALL),
+        ],
+    )
+    assert state.hero_eligible_pot == 4_400_000
+    assert state.pot_odds is not None and abs(state.pot_odds - (1_800_000 / 6_200_000)) < 1e-6
+    assert state.to_log_dict()["hero_eligible_pot"] == 4_400_000

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 STANDARD_SUITS: Tuple[str, ...] = ("c", "d", "h", "s")
 STANDARD_RANKS: Tuple[str, ...] = ("2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K", "A")
@@ -38,6 +38,8 @@ class ModeProfile:
     multiway_floor_base: float = 0.18
     multiway_floor_step: float = 0.04
     multiway_floor_cap: float = 0.36
+    rake_percent: float = 0.0
+    rake_cap: Optional[float] = None
     fully_tuned: bool = True
 
     @property
@@ -64,6 +66,8 @@ MODE_PROFILES: Dict[GameMode, ModeProfile] = {
         multiway_floor_base=0.18,
         multiway_floor_step=0.04,
         multiway_floor_cap=0.36,
+        rake_percent=0.07,
+        rake_cap=None,
         fully_tuned=True,
     ),
     GameMode.SPIN_AND_PLAY: ModeProfile(

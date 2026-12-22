@@ -161,14 +161,14 @@ def compute_pot_relative_continue_prob(
         + (0.06 if facing_aggression else 0.0),
         profile.multiway_floor_cap + (0.08 if facing_aggression else 0.0),
     )
-    # Overbet decay (> 1.15x pot): opponents fold drastically more often to 2x..10x pot overbet jams,
-    # continuing almost exclusively with nutted/strong hands rather than flat multiway floors.
+    # GOP3 calling-station overbet decay (> 1.15x pot): softer decay with a realistic call floor
+    # because recreational GOP3 opponents routinely call off short-stack jams.
     if r > 1.15:
-        overbet_decay = 1.0 / (1.0 + 0.95 * ((r - 1.15) ** 1.45))
+        overbet_decay = 1.0 / (1.0 + 0.35 * ((r - 1.15) ** 1.10))
         base *= overbet_decay
-        floor *= overbet_decay
+        floor = max(0.22, floor * max(0.75, overbet_decay))
 
-    return _clamp(max(base, floor), 0.065, 0.95)
+    return _clamp(max(base, floor), 0.22, 0.95)
 
 
 def compute_equity_realization_factor(
@@ -317,6 +317,7 @@ def _enumerate_gop3_raise_presets(
     min_raise: int,
     hero_stack: int,
     max_opp_extra_cap: float,
+    allow_all_in: bool = True,
 ) -> List[Tuple[str, int]]:
     """Return deduplicated `(preset_name, extra_raise_R)` options corresponding to actual GOP3 UI buttons."""
     max_hero_extra = max(0, hero_stack - call_amount)
@@ -334,8 +335,8 @@ def _enumerate_gop3_raise_presets(
         ("three_quarter_pot", int(round(0.75 * pot_after_call))),
         ("pot", int(round(1.00 * pot_after_call))),
     ]
-    # Geometric sizing discipline: only include direct ALL-IN shove when SPR <= 2.5 (or when pot-sized raise already commits >=45% of remaining stack)
-    if all_in_extra <= int(round(2.50 * pot_after_call)):
+    # Geometric sizing discipline: only include direct ALL-IN shove when allowed and SPR <= 2.5
+    if allow_all_in and all_in_extra <= int(round(2.50 * pot_after_call)):
         raw_candidates.append(("all_in", all_in_extra))
 
     dedup: List[Tuple[str, int]] = []
@@ -348,6 +349,8 @@ def _enumerate_gop3_raise_presets(
         amt = by_name[name]
         clamped = max(lo, min(amt, all_in_extra))
         if clamped <= 0:
+            continue
+        if not allow_all_in and clamped >= all_in_extra:
             continue
         # Skip presets way above deepest opponent's remaining stack unless that preset is the smallest legal one
         if clamped > max_opp_extra_cap * 1.25 and any(a >= max_opp_extra_cap for _, a in dedup):
@@ -367,7 +370,7 @@ class PokerStrategyEngineV2:
         self,
         *,
         equity_samples: int = 6_000,
-        rake_percent: float = 0.0,
+        rake_percent: Optional[float] = None,
         rake_cap: Optional[float] = None,
         hero_has_initiative: bool = False,
         logger: Optional[PokerV2Logger] = None,
@@ -393,7 +396,10 @@ class PokerStrategyEngineV2:
             raise ValueError(f"Cannot run Strategy v2 on invalid RichTableState: {errors}")
 
         profile = state.profile
+        rake_percent = profile.rake_percent if self.rake_percent is None else self.rake_percent
+        rake_cap = profile.rake_cap if self.rake_cap is None else self.rake_cap
         pot = int(state.pot or 0)
+        eligible_pot = int(state.hero_eligible_pot if state.hero_eligible_pot is not None else pot)
         call_val = int(state.call_amount or 0)
         hero_stack = int(state.my_money if state.my_money is not None else max(pot * 4, call_val + 10_000))
         effective_call = min(call_val, hero_stack)
@@ -432,20 +438,20 @@ class PokerStrategyEngineV2:
         preset_evs: Dict[str, float] = {}
 
         def _apply_rake(total_pot: float) -> float:
-            if self.rake_percent <= 0:
+            if rake_percent <= 0:
                 return total_pot
-            rk = total_pot * self.rake_percent
-            if self.rake_cap is not None:
-                rk = min(rk, self.rake_cap)
+            rk = total_pot * rake_percent
+            if rake_cap is not None:
+                rk = min(rk, rake_cap)
             return max(0.0, total_pot - rk)
 
-        # 2) EV of CHECK (call_val == 0) or CALL (call_val > 0)
+        # 2) EV of CHECK (call_val == 0) or CALL (call_val > 0) using hero-eligible main pot
         if effective_call == 0:
-            ev_passive = realized_eq * _apply_rake(float(pot))
+            ev_passive = realized_eq * _apply_rake(float(eligible_pot))
             preset_evs["check"] = ev_passive
         else:
             preset_evs["fold"] = 0.0
-            pot_if_call = float(pot + effective_call)
+            pot_if_call = float(eligible_pot + effective_call)
             ev_passive = realized_eq * _apply_rake(pot_if_call) - float(effective_call)
             # ICM survival risk penalty in non-reloadable tournament modes when risking large chunk of stack
             if profile.icm_risk_aversion > 0 and hero_stack > 0:
@@ -499,14 +505,25 @@ class PokerStrategyEngineV2:
                 notes.append("postflop_medium_sd_facing_bet: block raise")
 
         # 4) Evaluate exact clickable GOP3 raise presets using Conditional Range Narrowing & Side-Pot caps
+        if state.street == Street.PREFLOP:
+            allow_all_in = True
+        else:
+            allow_all_in = (
+                board_info.hero_role in (HandRole.NUT_VALUE, HandRole.STRONG_VALUE, HandRole.COMBO_DRAW)
+                or (board_info.hero_role == HandRole.STRONG_DRAW and realized_eq >= 0.48)
+            )
+            if not allow_all_in:
+                notes.append(f"postflop_no_shove_gate: role={board_info.hero_role.value} eq={realized_eq:.2f}")
+
         max_opp_extra = max(opp_extra_caps) if opp_extra_caps else 0.0
         presets = (
             _enumerate_gop3_raise_presets(
-                pot=pot,
+                pot=eligible_pot,
                 call_amount=effective_call,
                 min_raise=min_raise,
                 hero_stack=hero_stack,
                 max_opp_extra_cap=max_opp_extra,
+                allow_all_in=allow_all_in,
             )
             if allow_raises
             else []
@@ -540,7 +557,7 @@ class PokerStrategyEngineV2:
             if ftbs:
                 avg_ftb = sum(ftbs) / len(ftbs)
 
-        pot_after_call = float(pot + effective_call)
+        pot_after_call = float(eligible_pot + effective_call)
         best_raise_name: Optional[str] = None
         best_raise_extra: int = 0
         best_raise_ev: float = float("-inf")
@@ -573,38 +590,16 @@ class PokerStrategyEngineV2:
                 total_contesting = unfoldable_all_ins + k_foldable_callers
                 if total_contesting == 0:
                     # Everyone folded and nobody was already all-in -> win pot uncontested!
-                    ev_preset += pk * float(pot)
+                    ev_preset += pk * float(eligible_pot)
                     continue
-
-                # Build matched investments for this outcome:
-                # - Any already-all-in villain contests only the existing pot (0 extra beyond current pot/call)
-                # - Each of the `k_foldable_callers` matches `min(R + effective_call_adjustment, opp_cap)`
-                caller_invests: List[float] = [float(effective_call)] * unfoldable_all_ins
-                for c_idx in range(k_foldable_callers):
-                    cap_c = foldable_caps[min(c_idx, len(foldable_caps) - 1)] if foldable_caps else float(R)
-                    caller_invests.append(float(effective_call) + min(float(R), cap_c))
-
-                hero_invest = float(effective_call + R)
 
                 # Realization adjustment for post-raise play when stacks remain deep
                 raise_is_all_in = (effective_call + R) >= hero_stack or R >= max_opp_extra
                 post_raise_realization = 1.0 if raise_is_all_in else _clamp(0.92 + 0.08 * r_eq, 0.80, 1.05)
 
-                ev_k = compute_layered_side_pot_ev(
-                    pot_before=float(pot - effective_call * unfoldable_all_ins if False else pot),
-                    hero_invest=hero_invest,
-                    caller_max_invests=[inv - float(effective_call) + (0.0 if idx < unfoldable_all_ins else 0.0) for idx, inv in enumerate(caller_invests)],
-                    equity_by_Active_count=lambda m, kf=keep_frac, pr=post_raise_realization: _clamp(
-                        _conditional_equity(m, kf) * pr, 0.0, 0.995
-                    ),
-                    rake_percent=self.rake_percent,
-                    rake_cap=self.rake_cap,
-                )
-                # Wait: adjust for Hero's call portion going into main pot vs extra raise going into side pot!
-                # Let's compute exact main+side pot cleanly:
-                # Before Hero acts: `pot` is in the middle. Hero puts `effective_call` to match current bet (contested by all `total_contesting`),
+                # Before Hero acts: `eligible_pot` is in the middle. Hero puts `effective_call` to match current bet (contested by all `total_contesting`),
                 # PLUS `R` extra (matched only by the `k_foldable_callers` up to their `foldable_caps`!).
-                main_pot_with_call = float(pot + effective_call)
+                main_pot_with_call = float(eligible_pot + effective_call)
                 if k_foldable_callers == 0:
                     # Foldable opponents folded; only already-all-in villains contest `main_pot_with_call`, and Hero's extra `R` is returned uncalled!
                     eq_allin = _conditional_equity(unfoldable_all_ins, 1.0)
@@ -625,8 +620,8 @@ class PokerStrategyEngineV2:
                             equity_by_Active_count=lambda m, kf=keep_frac, pr=post_raise_realization: _clamp(
                                 _conditional_equity(m, kf) * pr, 0.0, 0.995
                             ),
-                            rake_percent=self.rake_percent,
-                            rake_cap=self.rake_cap,
+                            rake_percent=rake_percent,
+                            rake_cap=rake_cap,
                         )
                         ev_k = (eq_main * _apply_rake(main_pot_with_call) - float(effective_call)) + side_ev
                     else:
@@ -637,8 +632,8 @@ class PokerStrategyEngineV2:
                             equity_by_Active_count=lambda m, kf=keep_frac, pr=post_raise_realization: _clamp(
                                 _conditional_equity(m, kf) * pr, 0.0, 0.995
                             ),
-                            rake_percent=self.rake_percent,
-                            rake_cap=self.rake_cap,
+                            rake_percent=rake_percent,
+                            rake_cap=rake_cap,
                         ) - float(effective_call)
 
                 ev_preset += pk * ev_k

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from gop3.games.poker.action_executor import PokerAction
-from gop3.games.poker.v2.modes import GameMode
+from gop3.games.poker.v2.board_texture import HandRole
+from gop3.games.poker.v2.modes import GameMode, get_mode_profile
 from gop3.games.poker.v2.state import (
     OpponentAction,
     Position,
     RichTableState,
     SeatTelemetry,
 )
-from gop3.games.poker.v2.strategy_v2 import PokerStrategyEngineV2
+from gop3.games.poker.v2.strategy_v2 import (
+    PokerStrategyEngineV2,
+    compute_pot_relative_continue_prob,
+)
 
 
 def test_pot_scale_invariance_2k_vs_2M_pot() -> None:
@@ -150,3 +154,148 @@ def test_value_betting_pocket_aces_and_pot_control_with_ace_high_on_paired_turn(
     )
     dec_turn = engine.decide(s_turn_ace_high)
     assert dec_turn.game_action.action == PokerAction.CHECK
+
+
+def test_200k_1_j6o_multiway_all_in_folds() -> None:
+    """Exact 200k_1.json regression: J6o facing two larger all-ins must cap eligible pot at 4.4M and FOLD."""
+    engine = PokerStrategyEngineV2(equity_samples=4_000, seed=42)
+    state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_800_000,
+        hero_street_bet=200_000,
+        pot=13_165_742,
+        call_amount=1_800_000,
+        hand=["6s", "Jh"],
+        board=["", "", "", "", ""],
+        opponents=3,
+        dealer_seat=4,
+        hero_position=Position.BTN,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=1_800_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=0, street_bet=2_803_500, last_action=OpponentAction.ALL_IN),
+            SeatTelemetry(seat_id=1, is_occupied=True, has_cards=False, stack=5_803_500, last_action=OpponentAction.FOLD),
+            SeatTelemetry(seat_id=2, is_occupied=True, has_cards=True, stack=0, street_bet=9_962_242, last_action=OpponentAction.ALL_IN),
+            SeatTelemetry(seat_id=3, is_occupied=True, has_cards=True, stack=1_600_000, street_bet=200_000, last_action=OpponentAction.CALL),
+        ],
+    )
+    assert state.hero_eligible_pot == 4_400_000
+    dec = engine.decide(state)
+    assert dec.game_action.action == PokerAction.FOLD
+    assert dec.ev_check_or_call < 0
+
+
+def test_calling_station_continue_prob_floor_on_overbets() -> None:
+    """Overbet shoves must never collapse opponent continue probability to 0.065."""
+    profile = get_mode_profile(GameMode.CASH_5MAX)
+    for r in (1.5, 2.5, 5.0, 10.0):
+        p_cont = compute_pot_relative_continue_prob(
+            raise_extra=r * 100_000.0,
+            pot_after_call=100_000.0,
+            foldable_opponents=1,
+            profile=profile,
+            board_wetness=0.25,
+            facing_aggression=False,
+        )
+        assert p_cont >= 0.22, f"Expected calling-station floor >= 0.22 at r={r}, got {p_cont}"
+
+
+def test_postflop_no_all_in_for_air_weak_draw_and_bluff_catcher() -> None:
+    """At SPR <= 2.5, postflop AIR, WEAK_DRAW, and BLUFF_CATCHER must never shove ALL_IN."""
+    engine = PokerStrategyEngineV2(equity_samples=3_000, seed=7)
+
+    # AIR: A4o on dry Kc 8d 2s flop (HU, checked to Hero with initiative)
+    s_air = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_000_000,
+        pot=500_000,
+        call_amount=0,
+        hand=["As", "4h"],
+        board=["Kc", "8d", "2s", "", ""],
+        opponents=1,
+        hero_position=Position.BTN,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=1_000_000, last_action=OpponentAction.CHECK),
+        ],
+    )
+    dec_air = engine.decide(s_air, hero_has_initiative=True)
+    assert dec_air.board_analysis.hero_role == HandRole.AIR
+    assert dec_air.game_action.action != PokerAction.ALL_IN
+    assert "all_in" not in dec_air.preset_evs
+
+    # WEAK_DRAW: T6o (gutshot to 9? Wait: 8-7-Q-2 -> T6 has gutshot? Better: 9s 7d on Kh 8c 6s? No, 8+6+... T6o on 9c 7h 2d -> gutshot)
+    s_weak = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_000_000,
+        pot=500_000,
+        call_amount=0,
+        hand=["Ts", "6h"],
+        board=["9c", "7h", "2d", "", ""],
+        opponents=1,
+        hero_position=Position.BTN,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=1_000_000, last_action=OpponentAction.CHECK),
+        ],
+    )
+    dec_weak = engine.decide(s_weak)
+    assert dec_weak.board_analysis.hero_role == HandRole.WEAK_DRAW
+    assert dec_weak.game_action.action != PokerAction.ALL_IN
+    assert "all_in" not in dec_weak.preset_evs
+
+    # BLUFF_CATCHER: 74o (bottom pair) on Kd Qc 7s 2h turn facing a check
+    s_bc = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_000_000,
+        pot=500_000,
+        call_amount=0,
+        hand=["7d", "4h"],
+        board=["Kc", "Qs", "7s", "2h", ""],
+        opponents=1,
+        hero_position=Position.BTN,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=200_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=1_000_000, last_action=OpponentAction.CHECK),
+        ],
+    )
+    dec_bc = engine.decide(s_bc)
+    assert dec_bc.board_analysis.hero_role == HandRole.BLUFF_CATCHER
+    assert dec_bc.game_action.action != PokerAction.ALL_IN
+    assert "all_in" not in dec_bc.preset_evs
+
+
+def test_default_cash_rake_reduces_call_ev_and_folds_marginal_spots() -> None:
+    """CASH_5MAX default rake_percent=0.07 lowers passive call EV compared to rake_percent=0.0."""
+    # Hero holds Ks Td on Kd 8c 3h 2s river? Wait, let's use a genuine marginal call:
+    # Hero holds Qc 9c on Kh 8d 2s river -> check? Better: Hero holds Jh 8h on Qs 8c 4d 2h river facing a 1:1.1 bet
+    state = RichTableState(
+        mode=GameMode.CASH_5MAX,
+        my_money=1_000_000,
+        pot=1_000_000,
+        call_amount=500_000,
+        hand=["Jh", "8h"],
+        board=["Qs", "8c", "4d", "2h", "Tc"],
+        opponents=1,
+        hero_position=Position.BB,
+        players_behind=0,
+        inferred_bb=200_000,
+        min_raise=500_000,
+        seats=[
+            SeatTelemetry(seat_id=0, is_occupied=True, has_cards=True, stack=500_000, street_bet=500_000, last_action=OpponentAction.RAISE),
+        ],
+    )
+    dec_no_rake = PokerStrategyEngineV2(equity_samples=4_000, rake_percent=0.0, seed=12).decide(state)
+    dec_default_rake = PokerStrategyEngineV2(equity_samples=4_000, seed=12).decide(state)
+
+    # Default engine must apply CASH_5MAX profile rake (7%), lowering call EV by 0.07 * pot_if_call * eq
+    expected_rake_drag = 0.07 * (1_000_000 + 500_000) * dec_no_rake.realized_equity
+    assert dec_default_rake.ev_check_or_call < dec_no_rake.ev_check_or_call
+    assert abs((dec_no_rake.ev_check_or_call - dec_default_rake.ev_check_or_call) - expected_rake_drag) < 1.0
