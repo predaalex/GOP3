@@ -34,6 +34,7 @@ class ROIAnnotation:
     coords: Rect
     text: str = ""
     color: ColorBGR = COLOR_OK
+    label_position: str = "above"
 
 
 def annotate_game_window(
@@ -59,7 +60,10 @@ def annotate_game_window(
 
         caption = f"{ann.label}: {ann.text}" if ann.text else ann.label
         (tw, th), _ = cv.getTextSize(caption, cv.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-        ty = cy1 - 6 if cy1 >= th + 10 else min(h - 4, cy2 + th + 6)
+        if ann.label_position == "below":
+            ty = min(h - 4, cy2 + th + 6) if cy2 + th + 10 <= h else max(th + 4, cy1 - 6)
+        else:
+            ty = cy1 - 6 if cy1 >= th + 10 else min(h - 4, cy2 + th + 6)
         cv.rectangle(
             canvas,
             (cx1, max(0, ty - th - 3)),

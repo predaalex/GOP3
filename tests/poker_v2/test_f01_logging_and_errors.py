@@ -170,3 +170,23 @@ def test_annotate_game_window_handles_grayscale_input() -> None:
     )
     assert out.shape == (200, 300, 3)
     assert int(out.max()) > 0
+
+
+def test_annotate_game_window_label_position_below() -> None:
+    canvas = np.full((200, 300, 3), 80, dtype=np.uint8)
+    out = annotate_game_window(
+        canvas,
+        annotations=[
+            ROIAnnotation(
+                label="S2_act",
+                coords=((50, 60), (150, 100)),
+                text="CALL",
+                color=COLOR_OK,
+                label_position="below",
+            )
+        ],
+    )
+    # Above the box (y < 58) must stay untouched (uniform 80)
+    assert np.all(out[0:57, 40:200] == 80)
+    # Below the box (y > 102) must contain the drawn label background/text
+    assert not np.all(out[103:130, 50:180] == 80)

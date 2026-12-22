@@ -93,7 +93,13 @@ def build_annotated_preview(
         )
         if seat.last_action != OpponentAction.NONE:
             anns.append(
-                ROIAnnotation(f"S{seat.seat_id}_act", rois.action_badge, seat.last_action.value, COLOR_WARN)
+                ROIAnnotation(
+                    f"S{seat.seat_id}_act",
+                    rois.action_badge,
+                    seat.last_action.value,
+                    COLOR_WARN,
+                    label_position="below",
+                )
             )
         if seat.street_bet is not None:
             anns.append(
