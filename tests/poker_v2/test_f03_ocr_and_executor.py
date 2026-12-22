@@ -19,6 +19,7 @@ from gop3.games.poker.v2.ocr_v2 import (
     _merge_adjacent_chip_tokens,
     _pick_best_scored_detection,
     _score_chip_candidate,
+    _select_best_chip_candidate,
 )
 from tests.test_poker_extraction import discover_poker_fixtures, parse_fixture_filename
 
@@ -242,3 +243,23 @@ def test_score_chip_candidate_ranks_clean_over_malformed_and_leading_zero() -> N
 
     _s_dropped_k, clean_dropped_k = _score_chip_candidate("1500K", 0.95, [("1500K", 0.95)])
     assert clean_dropped_k is False
+
+
+def test_select_best_chip_candidate_prefers_valid_cross_pass_consensus() -> None:
+    dummy = np.zeros((10, 10), dtype=np.uint8)
+    # Two valid passes agree on 3,316,000 vs one outlier pass that dropped leading '3' (316,000 at conf 1.0)
+    candidates = [
+        (1.05, 3316000, "3,316,000", 0.70, [("3,316,000", 0.70)], "raw_3x", dummy),
+        (1.00, 3316000, "3316,000", 1.00, [("3316,000", 1.00)], "bw95_194_3x", dummy),
+        (1.35, 316000, "316,000", 1.00, [("316,000", 1.00)], "otsu_3x", dummy),
+    ]
+    winner = _select_best_chip_candidate(candidates)
+    assert winner[1] == 3316000
+
+    # Malformed low-scoring passes (< 0.50) must NOT gain consensus bonus over a valid read
+    malformed_consensus = [
+        (1.15, 2803500, "2.8035M", 0.80, [("2.8035M", 0.80)], "raw_3x", dummy),
+        (0.25, 28035000000, "28035M", 1.00, [("28035M", 1.00)], "bw95_3x", dummy),
+        (0.25, 28035000000, "28035M", 1.00, [("28035M", 1.00)], "otsu_3x", dummy),
+    ]
+    assert _select_best_chip_candidate(malformed_consensus)[1] == 2803500

@@ -175,6 +175,27 @@ def _score_chip_candidate(
     return float(score), is_clean
 
 
+def _select_best_chip_candidate(
+    candidates: Sequence[Tuple[float, int, str, float, List[Tuple[str, float]], str, np.ndarray]],
+) -> Tuple[float, int, str, float, List[Tuple[str, float]], str, np.ndarray]:
+    """Select the best chip OCR candidate across passes, rewarding non-malformed cross-pass consensus."""
+    valid_value_counts: dict[int, int] = {}
+    for cand in candidates:
+        if cand[0] >= 0.50:
+            val = cand[1]
+            valid_value_counts[val] = valid_value_counts.get(val, 0) + 1
+
+    def _rank_key(
+        cand: Tuple[float, int, str, float, List[Tuple[str, float]], str, np.ndarray],
+    ) -> Tuple[float, float, int]:
+        score, val, _chosen, conf = cand[0], cand[1], cand[2], cand[3]
+        agree = valid_value_counts.get(val, 1) if score >= 0.50 else 1
+        consensus_bonus = 0.50 * (agree - 1)
+        return (score + consensus_bonus, conf, agree)
+
+    return max(candidates, key=_rank_key)
+
+
 class PokerOCRV2:
     """High-precision EasyOCR wrapper with structured debug logging and FailureCapture integration."""
 
@@ -283,7 +304,7 @@ class PokerOCRV2:
                     break
 
         if candidates:
-            _, parsed, chosen, conf, detections, pass_name, pre_img = max(candidates, key=lambda c: c[0])
+            _, parsed, chosen, conf, detections, pass_name, pre_img = _select_best_chip_candidate(candidates)
             elapsed = (time.perf_counter() - t0) * 1000.0
             result = OCRReadResult(
                 stage=stage,
