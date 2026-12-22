@@ -47,6 +47,7 @@ class OCRReadResult:
 _LEFT_GROUP_RE = re.compile(r"^\d{1,4}(?:[,.]\d{3})*$")
 _RIGHT_GROUP_RE = re.compile(r"^\d{3}(?:[,.]\d{3})*$")
 _STRICT_THOUSANDS_RE = re.compile(r"^(?:0|[1-9]\d{0,2}(?:[,.]\d{3})*)$")
+_STRICT_SUFFIX_RE = re.compile(r"^(?:0|[1-9]\d{0,2})(?:\.\d+)?[kmbKMB]$")
 _HAS_SUFFIX_RE = re.compile(r"[kmbKMB]$")
 
 
@@ -143,19 +144,34 @@ def _score_chip_candidate(
         if any(len(p) != 3 for p in parts[1:]):
             malformed_sep = True
     leading_zero = (not has_suffix) and len(digits) > 1 and digits[0] == "0"
+    malformed_suffix = False
+    if has_suffix:
+        body = tok[:-1].replace(",", "")
+        int_part = body.split(".", 1)[0]
+        int_digits = re.sub(r"\D", "", int_part)
+        if not int_digits or len(int_digits) >= 4 or (len(int_digits) > 1 and int_digits[0] == "0"):
+            malformed_suffix = True
     valid_sibs = [t for t, p in detections if p >= 0.50 and parse_chip_amount(t) is not None]
     unmerged_sib = len(valid_sibs) > 1
-    strict_fmt = bool(_STRICT_THOUSANDS_RE.match(tok))
+    strict_fmt = bool(_STRICT_SUFFIX_RE.match(tok)) if has_suffix else bool(_STRICT_THOUSANDS_RE.match(tok))
     score = conf
     if strict_fmt:
         score += 0.35
     if malformed_sep:
         score -= 0.50
+    if malformed_suffix:
+        score -= 0.75
     if leading_zero:
         score -= 0.45
     if unmerged_sib:
         score -= 0.35
-    is_clean = (conf >= 0.85) and (not malformed_sep) and (not leading_zero) and (not unmerged_sib)
+    is_clean = (
+        (conf >= 0.85)
+        and (not malformed_sep)
+        and (not malformed_suffix)
+        and (not leading_zero)
+        and (not unmerged_sib)
+    )
     return float(score), is_clean
 
 

@@ -228,3 +228,17 @@ def test_score_chip_candidate_ranks_clean_over_malformed_and_leading_zero() -> N
 
     _s_sib, clean_sib = _score_chip_candidate("1687", 0.92, [("1687", 0.92), ("333", 1.0)])
     assert clean_sib is False
+
+    # Dropped decimal on thresholded suffixed amounts (e.g. '2.8035M' -> '28035M', '1.5K' -> '1500K')
+    s_valid_m, clean_valid_m = _score_chip_candidate("2.8035M", 0.80, [("2.8035M", 0.80)])
+    s_dropped_m, clean_dropped_m = _score_chip_candidate("28035M", 1.00, [("28035M", 1.00)])
+    assert s_valid_m > s_dropped_m
+    assert clean_dropped_m is False
+    assert clean_valid_m is False  # conf 0.80 < 0.85
+
+    s_clean_m, clean_clean_m = _score_chip_candidate("9.962242M", 1.00, [("9.962242M", 1.00)])
+    assert clean_clean_m is True
+    assert s_clean_m > 1.2
+
+    _s_dropped_k, clean_dropped_k = _score_chip_candidate("1500K", 0.95, [("1500K", 0.95)])
+    assert clean_dropped_k is False
