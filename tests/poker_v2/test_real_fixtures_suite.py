@@ -56,6 +56,8 @@ def test_real_v2_sidecar_fixture(png_path: Path, shared_telemetry: PokerTelemetr
     state = shared_telemetry.extract_full_state(img, record_on_failure=False)
     scanner = ButtonScanner()
 
+    if spec.get("bank_balance") is not None:
+        assert state.bank_balance == spec["bank_balance"]
     if spec.get("my_money") is not None:
         assert state.my_money == spec["my_money"]
     if spec.get("pot") is not None:

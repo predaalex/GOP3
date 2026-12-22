@@ -440,6 +440,22 @@ class PokerOCRV2:
             record_on_failure=record_on_failure,
         )
 
+    def extract_bank_balance(
+        self,
+        game_window_image: np.ndarray,
+        record_on_failure: bool = False,
+    ) -> OCRReadResult:
+        """Extract the top-left total bankroll chip balance."""
+        return self.read_chip_roi(
+            game_window_image,
+            self.layout.bank_balance,
+            stage="bank_balance",
+            threshold_first=False,
+            thresh_min_val=200,
+            allow_suffixes_primary=False,
+            record_on_failure=record_on_failure,
+        )
+
     def extract_call(
         self,
         game_window_image: np.ndarray,

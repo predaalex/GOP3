@@ -48,8 +48,6 @@ class SeatROIs:
 
     seat_id: int
     cards: Rect
-    title: Rect
-    name: Rect
     level_badge: Rect
     stack: Rect
     action_badge: Rect
@@ -62,8 +60,6 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
     SeatROIs(
         seat_id=0,
         cards=((470, 260), (560, 380)),
-        title=((410, 112), (565, 154)),
-        name=((414, 148), (538, 180)),
         level_badge=((536, 148), (580, 180)),
         stack=((414, 173), (558, 208)),
         action_badge=((352, 204), (465, 246)),
@@ -74,8 +70,6 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
     SeatROIs(
         seat_id=1,
         cards=((1060, 260), (1160, 390)),
-        title=((1075, 108), (1268, 154)),
-        name=((1098, 148), (1222, 180)),
         level_badge=((1220, 148), (1268, 180)),
         stack=((1098, 173), (1245, 208)),
         action_badge=((1035, 204), (1150, 246)),
@@ -86,8 +80,6 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
     SeatROIs(
         seat_id=2,
         cards=((1030, 500), (1130, 610)),
-        title=((1240, 480), (1415, 524)),
-        name=((1248, 517), (1374, 549)),
         level_badge=((1372, 517), (1418, 549)),
         stack=((1248, 544), (1395, 578)),
         action_badge=((1175, 573), (1305, 616)),
@@ -98,8 +90,6 @@ SEAT_ROIS: Tuple[SeatROIs, ...] = (
     SeatROIs(
         seat_id=3,
         cards=((490, 500), (590, 610)),
-        title=((265, 484), (430, 524)),
-        name=((270, 517), (395, 549)),
         level_badge=((394, 517), (438, 549)),
         stack=((270, 544), (412, 578)),
         action_badge=((208, 573), (325, 616)),
@@ -449,8 +439,6 @@ class PokerTelemetryExtractorV2:
             )
 
             stack_val: Optional[int] = None
-            name_str = ""
-            title_str = ""
             action_enum = OpponentAction.NONE
             bet_val: Optional[int] = None
             raw_map: Dict[str, str] = {}
@@ -466,26 +454,7 @@ class PokerTelemetryExtractorV2:
                     record_on_failure=False,
                 )
                 stack_val = int(stack_res.value) if isinstance(stack_res.value, int) else None
-
-                name_res = self.ocr.read_text_roi(
-                    game_window_image,
-                    rois.name,
-                    stage=f"seat{sid}_name",
-                    upscale=2.0,
-                )
-                name_str = name_res.chosen_text.strip()
                 raw_map["stack"] = stack_res.chosen_text
-                raw_map["name"] = name_str
-
-                title_res = self.ocr.read_text_roi(
-                    game_window_image,
-                    rois.title,
-                    stage=f"seat{sid}_title",
-                    allowlist="ABCDEFGHIJKLMNOPQRSTUVWXYZ+ ",
-                    upscale=2.0,
-                )
-                title_str = title_res.chosen_text.strip()
-                raw_map["title"] = title_str
 
                 act_res = self.ocr.read_text_roi(
                     game_window_image,
@@ -521,8 +490,6 @@ class PokerTelemetryExtractorV2:
                 has_cards=has_cards,
                 card_score=peak_card_score,
                 is_dealer=(dealer_seat == sid),
-                name=name_str if occupied else "",
-                title=title_str,
                 stack=stack_val if occupied else None,
                 street_bet=bet_val,
                 last_action=action_enum,
@@ -535,7 +502,6 @@ class PokerTelemetryExtractorV2:
                     has_cards=has_cards,
                     card_score=peak_card_score,
                     is_dealer=seat.is_dealer,
-                    name=seat.name,
                     stack=seat.stack,
                     street_bet=seat.street_bet,
                     action=seat.last_action.value,
@@ -554,8 +520,10 @@ class PokerTelemetryExtractorV2:
         record_on_failure: bool = True,
     ) -> RichTableState:
         """Extract complete `RichTableState` with full debug logging and FailureCapture protection."""
+        bank_res = self.ocr.extract_bank_balance(game_window_image, record_on_failure=False)
         mm_res = self.ocr.extract_my_money(game_window_image, record_on_failure=record_on_failure)
         pot_res = self.ocr.extract_pot(game_window_image, record_on_failure=record_on_failure)
+        bank_balance = int(bank_res.value) if isinstance(bank_res.value, int) else None
         my_money = int(mm_res.value) if isinstance(mm_res.value, int) else None
         pot = int(pot_res.value) if isinstance(pot_res.value, int) else None
 
@@ -588,6 +556,7 @@ class PokerTelemetryExtractorV2:
         # Build preliminary state to resolve street, position & BB
         state = RichTableState(
             mode=mode,
+            bank_balance=bank_balance,
             my_money=my_money,
             pot=pot,
             call_amount=call_amount,
@@ -605,12 +574,14 @@ class PokerTelemetryExtractorV2:
                 for k, v in card_report.slot_reads.items()
             },
             ocr_confidences={
+                "bank_balance": round(bank_res.confidence, 3),
                 "my_money": round(mm_res.confidence, 3),
                 "pot": round(pot_res.confidence, 3),
                 "call": round(call_res.confidence, 3),
                 "dealer": round(dealer_score, 3),
             },
             raw_ocr={
+                "bank_balance": bank_res.chosen_text,
                 "my_money": mm_res.chosen_text,
                 "pot": pot_res.chosen_text,
                 "call": call_res.chosen_text,
@@ -650,7 +621,7 @@ class PokerTelemetryExtractorV2:
             self.logger.info(
                 f"[TELEMETRY] street={state.street.value} pos={state.hero_position.value} "
                 f"(D={dealer_seat}, behind={players_behind}) hand={state.hand} board={[c for c in state.board if c]} "
-                f"opps={state.opponents} pot={pot} call={call_amount} stack={my_money} "
+                f"opps={state.opponents} pot={pot} call={call_amount} stack={my_money} bank={bank_balance} "
                 f"eff={state.effective_stack} bb={bb} spr={f'{state.spr:.2f}' if state.spr is not None else 'n/a'}"
             )
         return state

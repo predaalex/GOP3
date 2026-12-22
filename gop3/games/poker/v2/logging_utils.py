@@ -341,20 +341,18 @@ class PokerV2Logger:
         has_cards: bool,
         card_score: float,
         is_dealer: bool,
-        name: str = "",
         stack: Optional[int] = None,
         street_bet: Optional[int] = None,
         action: str = "",
     ) -> None:
         d_tag = "(D)" if is_dealer else "   "
         self._logger.debug(
-            "[SEAT:%d %s] occupied=%-5s cards=%-5s(%.2f) name=%-12r stack=%-10s bet=%-8s action=%s",
+            "[SEAT:%d %s] occupied=%-5s cards=%-5s(%.2f) stack=%-10s bet=%-8s action=%s",
             seat_id,
             d_tag,
             occupied,
             has_cards,
             card_score,
-            name,
             stack,
             street_bet,
             action or "-",

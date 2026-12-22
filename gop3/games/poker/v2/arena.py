@@ -250,8 +250,6 @@ def _play_single_hand(
                                 is_occupied=True,
                                 has_cards=not folded[osid],
                                 is_dealer=(dealer_seat == osid),
-                                name=bots[osid].name,
-                                title=bots[osid].title,
                                 stack=stacks[osid],
                                 street_bet=street_bets[osid] if street_bets[osid] > 0 else None,
                                 last_action=last_actions[osid],

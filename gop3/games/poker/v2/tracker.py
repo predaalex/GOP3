@@ -1,187 +1,24 @@
-"""Multi-frame HandTracker state machine and persistent Bayesian OpponentHUDStore."""
+"""Multi-frame HandTracker state machine with true total_wealth PnL, rake estimation, and session stop-loss."""
 
 from __future__ import annotations
 
-import json
-import re
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Optional, Tuple
 
 from gop3.games.poker.action_executor import GameAction, PokerAction
-from gop3.games.poker.v2.logging_utils import LOGS_V2_DIR, PokerV2Logger
+from gop3.games.poker.v2.logging_utils import PokerV2Logger
 from gop3.games.poker.v2.state import (
     HERO_SEAT_ID,
     OpponentAction,
     RichTableState,
     Street,
 )
-from gop3.games.poker.v2.strategy_v2 import OpponentModelHint
-
-DEFAULT_HUD_DB_PATH: Path = LOGS_V2_DIR / "opponents_db.json"
-
-
-def normalize_player_key(raw_name: str) -> str:
-    """Normalize noisy OCR player name into a stable dictionary key (empty if unreadable)."""
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "", raw_name or "").lower()
-    return cleaned if len(cleaned) >= 2 else ""
-
-
-@dataclass
-class OpponentProfile:
-    """Cumulative observed statistics for a GOP3 opponent with Bayesian smoothing priors."""
-
-    player_key: str
-    display_name: str = ""
-    last_title: str = ""
-    hands_seen: int = 0
-    vpip_hands: int = 0
-    pfr_hands: int = 0
-    all_in_hands: int = 0
-    aggressive_actions: int = 0
-    passive_actions: int = 0
-    faced_hero_bet: int = 0
-    folded_to_hero_bet: int = 0
-
-    def smoothed_vpip(self, prior: float = 0.45, weight: float = 6.0) -> float:
-        return (self.vpip_hands + weight * prior) / (self.hands_seen + weight)
-
-    def smoothed_pfr(self, prior: float = 0.16, weight: float = 6.0) -> float:
-        return (self.pfr_hands + weight * prior) / (self.hands_seen + weight)
-
-    def smoothed_fold_to_bet(self, prior: float = 0.48, weight: float = 5.0) -> float:
-        return (self.folded_to_hero_bet + weight * prior) / (self.faced_hero_bet + weight)
-
-    @property
-    def aggression_factor(self) -> float:
-        return (self.aggressive_actions + 1.5) / (self.passive_actions + 1.5)
-
-    def to_model_hint(self) -> OpponentModelHint:
-        return OpponentModelHint(
-            vpip=round(self.smoothed_vpip(), 4),
-            pfr=round(self.smoothed_pfr(), 4),
-            fold_to_bet=round(self.smoothed_fold_to_bet(), 4),
-            aggression_factor=round(self.aggression_factor, 3),
-        )
-
-
-class OpponentHUDStore:
-    """Persistent JSON-backed opponent tendency store with per-hand event deduplication."""
-
-    def __init__(
-        self,
-        db_path: Optional[Path] = DEFAULT_HUD_DB_PATH,
-        logger: Optional[PokerV2Logger] = None,
-    ) -> None:
-        self.db_path = Path(db_path) if db_path is not None else None
-        self.logger = logger
-        self.profiles: Dict[str, OpponentProfile] = {}
-        self._seen_in_hand: Set[Tuple[int, str]] = set()
-        self._vpip_in_hand: Set[Tuple[int, str]] = set()
-        self._pfr_in_hand: Set[Tuple[int, str]] = set()
-        self._allin_in_hand: Set[Tuple[int, str]] = set()
-        self._action_logged: Set[Tuple[int, Street, str, OpponentAction]] = set()
-        self._faced_bet_logged: Set[Tuple[int, Street, str]] = set()
-        self.load()
-
-    def load(self) -> None:
-        if self.db_path is None or not self.db_path.is_file():
-            return
-        try:
-            raw = json.loads(self.db_path.read_text(encoding="utf-8"))
-            for key, item in raw.get("players", {}).items():
-                self.profiles[key] = OpponentProfile(**item)
-        except Exception as exc:
-            if self.logger is not None:
-                self.logger.warning(f"[HUD] Could not load opponent DB {self.db_path}: {exc}")
-
-    def save(self) -> None:
-        if self.db_path is None:
-            return
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"players": {k: asdict(p) for k, p in sorted(self.profiles.items())}}
-        tmp = self.db_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self.db_path)
-
-    def get_or_create(self, raw_name: str, title: str = "") -> Optional[OpponentProfile]:
-        key = normalize_player_key(raw_name)
-        if not key:
-            return None
-        if key not in self.profiles:
-            self.profiles[key] = OpponentProfile(player_key=key, display_name=raw_name.strip(), last_title=title)
-        prof = self.profiles[key]
-        if title:
-            prof.last_title = title
-        return prof
-
-    def observe_table(
-        self,
-        hand_id: int,
-        state: RichTableState,
-        *,
-        hero_raised_this_street: bool = False,
-    ) -> Dict[int, OpponentModelHint]:
-        """Update opponent stats from `state.seats` and return per-seat `OpponentModelHint`s."""
-        hints: Dict[int, OpponentModelHint] = {}
-        street = state.street
-
-        for seat in state.seats:
-            if not seat.is_occupied:
-                continue
-            prof = self.get_or_create(seat.name, title=seat.title)
-            if prof is None:
-                continue
-
-            h_key = (hand_id, prof.player_key)
-            if h_key not in self._seen_in_hand and (seat.has_cards or seat.last_action != OpponentAction.NONE):
-                self._seen_in_hand.add(h_key)
-                prof.hands_seen += 1
-
-            act = seat.last_action
-            if act in (OpponentAction.CALL, OpponentAction.RAISE, OpponentAction.ALL_IN):
-                if h_key not in self._vpip_in_hand:
-                    self._vpip_in_hand.add(h_key)
-                    prof.vpip_hands += 1
-
-            if street == Street.PREFLOP and act in (OpponentAction.RAISE, OpponentAction.ALL_IN):
-                if h_key not in self._pfr_in_hand:
-                    self._pfr_in_hand.add(h_key)
-                    prof.pfr_hands += 1
-
-            if act == OpponentAction.ALL_IN and h_key not in self._allin_in_hand:
-                self._allin_in_hand.add(h_key)
-                prof.all_in_hands += 1
-
-            act_key = (hand_id, street, prof.player_key, act)
-            if act_key not in self._action_logged:
-                if act in (OpponentAction.RAISE, OpponentAction.ALL_IN):
-                    self._action_logged.add(act_key)
-                    prof.aggressive_actions += 1
-                elif act == OpponentAction.CALL:
-                    self._action_logged.add(act_key)
-                    prof.passive_actions += 1
-
-            fb_key = (hand_id, street, prof.player_key)
-            if hero_raised_this_street and fb_key not in self._faced_bet_logged:
-                if act == OpponentAction.FOLD or (not seat.has_cards and act != OpponentAction.ALL_IN):
-                    self._faced_bet_logged.add(fb_key)
-                    prof.faced_hero_bet += 1
-                    prof.folded_to_hero_bet += 1
-                elif act in (OpponentAction.CALL, OpponentAction.RAISE, OpponentAction.ALL_IN):
-                    self._faced_bet_logged.add(fb_key)
-                    prof.faced_hero_bet += 1
-
-            hints[seat.seat_id] = prof.to_model_hint()
-
-        return hints
 
 
 @dataclass
 class HandTracker:
-    """Tracks multi-frame hand lifecycle, carries preflop BB across streets, and tracks betting initiative."""
+    """Tracks multi-frame hand lifecycle, true `total_wealth` PnL, BB carry-forward, and betting initiative."""
 
-    hud: Optional[OpponentHUDStore] = None
     logger: Optional[PokerV2Logger] = None
     hand_id: int = 0
     current_hole_cards: Tuple[str, ...] = ()
@@ -191,24 +28,60 @@ class HandTracker:
     fixed_bb: Optional[int] = None
     table_bb: Optional[int] = None
     hand_start_stack: Optional[int] = None
+    hand_start_wealth: Optional[int] = None
+    hand_start_bb: Optional[int] = None
+    session_start_wealth: Optional[int] = None
+    last_seen_wealth: Optional[int] = None
+    last_known_pot: Optional[int] = None
+    last_hero_committed: int = 0
+    last_hand_pnl: Optional[int] = None
+    cumulative_pnl: int = 0
+    completed_hands: int = 0
+    completed_bb_sum: float = 0.0
     preflop_aggressor_seat: Optional[int] = None
     last_aggressor_seat: Optional[int] = None
     hero_raised_current_street: bool = False
     decisions_in_hand: int = 0
+    _table_switched_pending: bool = False
 
     def reset_table_context(self) -> None:
-        """Reset per-table state when switching tables (preserving `fixed_bb`)."""
+        """Reset per-table state when switching tables (preserving `fixed_bb` and session PnL counters)."""
         self.current_hole_cards = ()
         self.current_dealer_seat = None
         self.hand_big_blind = None
         self.table_bb = None
+        self._table_switched_pending = True
 
     @property
     def hero_has_initiative(self) -> bool:
         return self.last_aggressor_seat == HERO_SEAT_ID
 
+    @property
+    def session_bb_per_100(self) -> Optional[float]:
+        """Rolling session win rate in big blinds per 100 completed hands."""
+        if self.completed_hands <= 0:
+            return None
+        return (self.completed_bb_sum / float(self.completed_hands)) * 100.0
+
+    def should_stop_loss(
+        self,
+        *,
+        stop_loss_bi: float,
+        buyin: Optional[int],
+    ) -> Tuple[bool, str]:
+        """Return `(True, reason)` if session losses hit or exceed `stop_loss_bi * buyin`."""
+        if stop_loss_bi <= 0 or buyin is None or buyin <= 0:
+            return False, ""
+        loss_limit = -float(stop_loss_bi) * float(buyin)
+        if self.cumulative_pnl <= loss_limit:
+            return (
+                True,
+                f"cumulative_pnl={self.cumulative_pnl:+,} <= -{stop_loss_bi:g} BI ({loss_limit:,.0f})",
+            )
+        return False, ""
+
     def _is_new_hand(self, state: RichTableState) -> bool:
-        if self.hand_id == 0:
+        if self.hand_id == 0 or self._table_switched_pending:
             return True
         valid_h = tuple(sorted(state.valid_hand))
         if len(valid_h) == 2 and self.current_hole_cards and valid_h != self.current_hole_cards:
@@ -225,10 +98,65 @@ class HandTracker:
             return True
         return False
 
-    def update_on_turn(self, state: RichTableState) -> Dict[int, OpponentModelHint]:
-        """Ingest a new turn's `RichTableState`, enrich `state.inferred_bb`, and return seat HUD hints."""
+    def _finalize_previous_hand(self, current_wealth: Optional[int]) -> Optional[int]:
+        """Compute true wealth PnL for the completed hand and emit a `hand_result` JSONL event."""
+        prev_hand_id = self.hand_id
+        prev_wealth = self.hand_start_wealth
+        prev_pot = self.last_known_pot
+        prev_bb = self.hand_start_bb or self.hand_big_blind or self.table_bb
+        prev_committed = self.last_hero_committed
+
+        if prev_hand_id <= 0 or prev_wealth is None or current_wealth is None:
+            return None
+
+        hand_pnl = int(current_wealth - prev_wealth)
+        self.last_hand_pnl = hand_pnl
+        self.cumulative_pnl += hand_pnl
+        self.completed_hands += 1
+        if prev_bb is not None and prev_bb > 0:
+            self.completed_bb_sum += hand_pnl / float(prev_bb)
+
+        est_rake: Optional[int] = None
+        est_rake_pct: Optional[float] = None
+        if hand_pnl > 0 and prev_pot is not None and prev_pot > 0:
+            net_won_from_pot = hand_pnl + max(0, prev_committed)
+            raw_rake = prev_pot - net_won_from_pot
+            if 0 <= raw_rake <= int(prev_pot * 0.25):
+                est_rake = int(raw_rake)
+                est_rake_pct = round(raw_rake / float(prev_pot), 4)
+
+        if self.logger is not None:
+            bb100 = self.session_bb_per_100
+            self.logger.write_jsonl(
+                "hand_result",
+                {
+                    "hand_id": prev_hand_id,
+                    "prev_wealth": prev_wealth,
+                    "current_wealth": current_wealth,
+                    "hand_pnl": hand_pnl,
+                    "cumulative_pnl": self.cumulative_pnl,
+                    "completed_hands": self.completed_hands,
+                    "session_bb_per_100": round(bb100, 2) if bb100 is not None else None,
+                    "bb": prev_bb,
+                    "last_known_pot": prev_pot,
+                    "hero_committed_est": prev_committed,
+                    "est_rake": est_rake,
+                    "est_rake_pct": est_rake_pct,
+                },
+            )
+        return hand_pnl
+
+    def update_on_turn(self, state: RichTableState) -> None:
+        """Ingest a new turn's `RichTableState`, enrich `state.inferred_bb`, and update session wealth PnL."""
+        current_wealth = state.total_wealth
+        if self.session_start_wealth is None and current_wealth is not None:
+            self.session_start_wealth = current_wealth
+
         if self._is_new_hand(state):
             prev_stack = self.hand_start_stack
+            hand_pnl = self._finalize_previous_hand(current_wealth)
+            self._table_switched_pending = False
+
             self.hand_id += 1
             self.current_hole_cards = tuple(sorted(state.valid_hand)) if len(state.valid_hand) == 2 else ()
             self.current_street = state.street
@@ -253,20 +181,29 @@ class HandTracker:
                 if self.hand_big_blind is not None:
                     state.inferred_bb = self.hand_big_blind
             self.hand_start_stack = state.my_money
+            self.hand_start_wealth = current_wealth
+            self.hand_start_bb = self.hand_big_blind
+            self.last_known_pot = state.pot
+            self.last_hero_committed = max(0, state.hero_street_bet or 0)
             self.preflop_aggressor_seat = None
             self.last_aggressor_seat = None
             self.hero_raised_current_street = False
             self.decisions_in_hand = 0
 
             if self.logger is not None:
-                delta_str = (
-                    f"{(state.my_money - prev_stack):+d}"
-                    if (prev_stack is not None and state.my_money is not None)
-                    else "n/a"
+                if hand_pnl is not None:
+                    delta_str = f"{hand_pnl:+d}"
+                elif prev_stack is not None and state.my_money is not None:
+                    delta_str = f"{(state.my_money - prev_stack):+d}"
+                else:
+                    delta_str = "n/a"
+                bb100_str = (
+                    f"{self.session_bb_per_100:+.1f}" if self.session_bb_per_100 is not None else "n/a"
                 )
                 self.logger.info(
                     f"=== [NEW HAND #{self.hand_id}] hand={state.hand} pos={state.hero_position.value} "
-                    f"stack={state.my_money} (prev_delta={delta_str}) bb={self.hand_big_blind} ==="
+                    f"stack={state.my_money} wealth={current_wealth} (prev_delta={delta_str}, "
+                    f"cum_pnl={self.cumulative_pnl:+d}, bb/100={bb100_str}) bb={self.hand_big_blind} ==="
                 )
         else:
             if state.street != self.current_street and state.street != Street.INVALID:
@@ -287,12 +224,22 @@ class HandTracker:
                     else state.inferred_bb
                 )
                 self.hand_big_blind = self.table_bb
+                self.hand_start_bb = self.table_bb
                 state.inferred_bb = self.hand_big_blind
             elif (self.fixed_bb or self.hand_big_blind or self.table_bb) is not None and state.street != Street.PREFLOP:
                 eff_bb = self.fixed_bb or self.hand_big_blind or self.table_bb
                 state.inferred_bb = eff_bb
                 if state.call_amount == 0 and state.my_money is not None and eff_bb is not None:
                     state.min_raise = min(eff_bb, state.my_money)
+
+            if state.pot is not None:
+                self.last_known_pot = state.pot
+            if self.hand_start_stack is not None and state.my_money is not None:
+                spent_so_far = max(0, self.hand_start_stack - state.my_money)
+                self.last_hero_committed = max(self.last_hero_committed, spent_so_far)
+
+        if current_wealth is not None:
+            self.last_seen_wealth = current_wealth
 
         # Detect if an opponent took betting initiative
         for seat in state.active_seats:
@@ -301,21 +248,19 @@ class HandTracker:
                 if state.street == Street.PREFLOP:
                     self.preflop_aggressor_seat = seat.seat_id
 
-        hints: Dict[int, OpponentModelHint] = {}
-        if self.hud is not None:
-            hints = self.hud.observe_table(
-                self.hand_id,
-                state,
-                hero_raised_this_street=self.hero_raised_current_street,
-            )
-            self.hud.save()
-        return hints
-
     def record_hero_action(self, state: RichTableState, action: GameAction) -> None:
-        """Update Hero initiative state right after Strategy v2 selects an action."""
+        """Update Hero initiative state and committed-chip estimate right after Strategy v2 selects an action."""
         self.decisions_in_hand += 1
-        if action.action in (PokerAction.RAISE, PokerAction.ALL_IN):
+        extra_put = 0
+        if action.action == PokerAction.CALL:
+            extra_put = max(0, int(action.amount or state.call_amount or 0))
+        elif action.action in (PokerAction.RAISE, PokerAction.ALL_IN):
+            extra_put = max(0, int(action.amount or 0))
             self.last_aggressor_seat = HERO_SEAT_ID
             self.hero_raised_current_street = True
             if state.street == Street.PREFLOP:
                 self.preflop_aggressor_seat = HERO_SEAT_ID
+        if extra_put > 0:
+            self.last_hero_committed += extra_put
+            if state.pot is not None:
+                self.last_known_pot = state.pot + extra_put

@@ -264,40 +264,24 @@ def build_opponent_range(
     action: OpponentAction = OpponentAction.NONE,
     bet_to_bb: float = 1.0,
     opp_stack_bb: Optional[float] = None,
-    title: str = "",
-    vpip: Optional[float] = None,
-    pfr: Optional[float] = None,
     profile: Optional[ModeProfile] = None,
 ) -> HandRange:
-    """Infer an opponent's preflop/prior hand range from their observed action, bet size in BBs, stack, and HUD."""
+    """Infer an opponent's preflop/prior hand range from their observed action, bet size in BBs, and stack."""
     prof = profile or get_mode_profile(GameMode.CASH_5MAX)
-    up_title = title.upper()
-
-    # GOP3 population title adjustments when HUD sample is small
-    looseness_bonus = 0.0
-    if "ON FIRE" in up_title:
-        looseness_bonus += 8.0
-    elif "SHARK" in up_title:
-        looseness_bonus -= 3.0
-
-    if vpip is not None:
-        # Center around GOP3 typical 45% VPIP
-        looseness_bonus += (vpip - 0.45) * 45.0
 
     if action == OpponentAction.ALL_IN or bet_to_bb >= 12.0:
         # Short stacks (< 10 BB) jam wider; deep stacks jamming >=25 BB hold tight premium ranges (~8.5%)
         if opp_stack_bb is not None and opp_stack_bb <= 10.0:
-            pct = 24.0 + looseness_bonus
+            pct = 24.0
         elif bet_to_bb >= 25.0:
-            pct = 8.5 + 0.4 * looseness_bonus
+            pct = 8.5
         else:
-            pct = 14.0 + 0.5 * looseness_bonus
+            pct = 14.0
         return HandRange.top_percent(max(5.0, min(42.0, pct)), profile=prof, min_floor_weight=0.002)
 
     if action == OpponentAction.RAISE or bet_to_bb >= 2.2:
-        base_pfr = (pfr * 100.0) if pfr is not None else 20.0
         size_tightening = max(0.0, (bet_to_bb - 3.0) * 1.5)
-        pct = max(7.0, min(40.0, base_pfr + looseness_bonus - size_tightening))
+        pct = max(7.0, min(40.0, 20.0 - size_tightening))
         return HandRange.top_percent(pct, profile=prof, min_floor_weight=0.003)
 
     if action == OpponentAction.CALL:
@@ -305,7 +289,7 @@ def build_opponent_range(
             # Cold-called a raise: capped at the very top (AA/KK usually 3-bet), concentrated in 4%..32%
             return HandRange.capped_band(
                 trap_top_pct=3.5,
-                max_top_pct=max(16.0, min(52.0, 32.0 + looseness_bonus)),
+                max_top_pct=32.0,
                 trap_weight=0.25,
                 tail_weight=0.03,
                 profile=prof,
@@ -313,7 +297,7 @@ def build_opponent_range(
         # Limped 1 BB: wide GOP3 recreational range
         return HandRange.capped_band(
             trap_top_pct=4.5,
-            max_top_pct=max(30.0, min(80.0, 56.0 + looseness_bonus)),
+            max_top_pct=56.0,
             trap_weight=0.20,
             tail_weight=0.06,
             profile=prof,
@@ -322,11 +306,11 @@ def build_opponent_range(
     if action == OpponentAction.CHECK:
         return HandRange.capped_band(
             trap_top_pct=5.0,
-            max_top_pct=max(40.0, min(90.0, 68.0 + looseness_bonus)),
+            max_top_pct=68.0,
             trap_weight=0.25,
             tail_weight=0.10,
             profile=prof,
         )
 
     # Unobserved / blind yet to act: near-uniform with light trash discounting unless BB
-    return HandRange.top_percent(max(55.0, min(100.0, 85.0 + looseness_bonus)), profile=prof, min_floor_weight=0.25)
+    return HandRange.top_percent(85.0, profile=prof, min_floor_weight=0.25)

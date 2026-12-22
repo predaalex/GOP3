@@ -48,7 +48,6 @@ def test_end_to_end_session_v2_dry_run_and_exception_screenshot_preservation(
         equity_samples=2_000,
         log_dir=tmp_path / "logs",
         errors_dir=tmp_path / "errors",
-        hud_db_path=tmp_path / "hud.json",
         ocr=PokerOCRV2(reader=shared_ocr.reader),
         console_log=False,
     )
@@ -71,7 +70,6 @@ def test_end_to_end_session_v2_dry_run_and_exception_screenshot_preservation(
 
     assert session.logger.log_file_path.is_file()
     assert session.logger.jsonl_file_path.is_file()
-    assert (tmp_path / "hud.json").is_file()
 
 
 def test_replay_fixtures_runs_cleanly_across_screenshots() -> None:
@@ -115,7 +113,6 @@ def test_debug_turns_saves_annotated_preview_and_decision_in_log_folder(
         equity_samples=1_000,
         log_dir=tmp_path / "logs",
         errors_dir=tmp_path / "errors",
-        hud_db_path=tmp_path / "hud.json",
         ocr=PokerOCRV2(reader=shared_ocr.reader),
         console_log=False,
     )
@@ -174,7 +171,6 @@ def test_runner_v2_pauses_on_failsafe_without_error_bundle_spam(
         equity_samples=1_000,
         log_dir=tmp_path / "logs",
         errors_dir=errors_dir,
-        hud_db_path=tmp_path / "hud.json",
         ocr=PokerOCRV2(reader=shared_ocr.reader),
         console_log=False,
     )

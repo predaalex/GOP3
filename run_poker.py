@@ -60,6 +60,12 @@ if __name__ == "__main__":
         help="Switch tables immediately on target instead of waiting for the next 0-EV preflop FOLD.",
     )
     parser.add_argument(
+        "--stop-loss-bi",
+        type=float,
+        default=15.0,
+        help="Stop session gracefully if cumulative true-wealth loss reaches N buy-ins (default: 15.0; 0 to disable).",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help="Enable verbose debug console logging (session .log always records DEBUG).",
@@ -91,5 +97,6 @@ if __name__ == "__main__":
             stock_multiplier=stock_mult,
             stock_buyin=args.stock_buyin,
             stock_immediate=args.stock_immediate,
+            stop_loss_bi=args.stop_loss_bi,
             fixed_bb=args.bb,
         )

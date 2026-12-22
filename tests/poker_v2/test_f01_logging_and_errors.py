@@ -45,7 +45,6 @@ def test_poker_v2_logger_writes_log_and_jsonl(tmp_path: Path) -> None:
             has_cards=True,
             card_score=0.83,
             is_dealer=True,
-            name="007",
             stack=550000,
             street_bet=75000,
             action="RAISE",

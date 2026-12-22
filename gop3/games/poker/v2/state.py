@@ -107,9 +107,6 @@ class SeatTelemetry:
     has_cards: bool = False
     card_score: float = 0.0
     is_dealer: bool = False
-    name: str = ""
-    level: Optional[int] = None
-    title: str = ""
     stack: Optional[int] = None
     street_bet: Optional[int] = None
     last_action: OpponentAction = OpponentAction.NONE
@@ -132,9 +129,6 @@ class SeatTelemetry:
             "card_score": round(self.card_score, 3),
             "is_dealer": self.is_dealer,
             "is_active": self.is_active_in_hand,
-            "name": self.name,
-            "level": self.level,
-            "title": self.title,
             "stack": self.stack,
             "street_bet": self.street_bet,
             "last_action": self.last_action.value,
@@ -147,6 +141,7 @@ class RichTableState:
     """Complete Poker v2 snapshot combining core values, card verification, and seat telemetry."""
 
     mode: GameMode = GameMode.CASH_5MAX
+    bank_balance: Optional[int] = None
     my_money: Optional[int] = None
     pot: Optional[int] = None
     call_amount: Optional[int] = None
@@ -171,6 +166,13 @@ class RichTableState:
     @property
     def profile(self) -> ModeProfile:
         return get_mode_profile(self.mode)
+
+    @property
+    def total_wealth(self) -> Optional[int]:
+        """Total Hero chips across top-left bankroll + table stack + current street bet."""
+        if self.bank_balance is None or self.my_money is None:
+            return None
+        return self.bank_balance + self.my_money + max(0, self.hero_street_bet or 0)
 
     @property
     def valid_hand(self) -> List[str]:
@@ -318,6 +320,8 @@ class RichTableState:
             "hero_position": self.hero_position.value,
             "dealer_seat": self.dealer_seat,
             "players_behind": self.players_behind,
+            "bank_balance": self.bank_balance,
+            "total_wealth": self.total_wealth,
             "my_money": self.my_money,
             "pot": self.pot,
             "hero_eligible_pot": self.hero_eligible_pot,

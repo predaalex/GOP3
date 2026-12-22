@@ -8,7 +8,7 @@ Modular upgrade package for **Governor of Poker 3** 5-player Texas Hold'em, engi
 - **Fresh install**: `pip install -e ".[dev]"` (dependencies defined in [pyproject.toml](../../../../pyproject.toml)).
 - **GPU EasyOCR**: CUDA-enabled PyTorch + `easyocr.Reader(["en"], gpu=True)` is required for real-time OCR performance.
 - **Window size**: Governor of Poker 3 must run windowed at **`1624x942`** (all ROI boxes in `gop3/config.py` and `telemetry.py` are calibrated to this size).
-- **Persistent opponent HUD**: stored at `logs/poker_v2/opponents_db.json` (created automatically during live/dry-run sessions).
+- **True bankroll tracking**: reads the top-left `bank_balance` chip pill (`((208, 42), (372, 82))`) to compute `total_wealth` across auto top-ups. Opponent `name`/`title`/`level` OCR and `opponents_db.json` HUD tracking have been removed.
 
 ## Feature Modules
 
@@ -16,16 +16,16 @@ Modular upgrade package for **Governor of Poker 3** 5-player Texas Hold'em, engi
 |---|---|
 | `logging_utils.py` | Dual-sink structured session logger (`.log` + `.jsonl` under `logs/poker_v2/`) for OCR raw detections/confidences, card match scores, seat telemetry, button template scores, click coordinates, and `FailureCapture` (`ErrorRecorder` bundles + `annotated_window.png` ROI overlays). |
 | `modes.py` | Pluggable `GameMode` profiles (`CASH_5MAX` active default with linear Chip-EV, 52-card deck, and `rake_percent=0.07`; extensible profiles for `SPIN_AND_PLAY`, `SIT_N_GO`, and `ROYAL_POKER`). |
-| `state.py` | Rich typed table & seat models (`Position`, `Street`, `OpponentAction`, `SeatTelemetry`, `RichTableState`) with `hero_eligible_pot` side-pot capping, `pot_odds`, SPR, effective stack, and validation diagnostics. |
-| `ocr_v2.py` | Multi-pass GPU EasyOCR reader returning `OCRReadResult` with per-token confidence scores, fallback preprocessing, same-line thousands-group merging, confidence noise filtering, and automatic failure screenshot bundles. |
+| `state.py` | Rich typed table & seat models (`Position`, `Street`, `OpponentAction`, `SeatTelemetry`, `RichTableState`) with `bank_balance`, `total_wealth`, `hero_eligible_pot` side-pot capping, `pot_odds`, SPR, effective stack, and validation diagnostics. |
+| `ocr_v2.py` | Multi-pass GPU EasyOCR reader returning `OCRReadResult` with `extract_bank_balance()`, per-token confidence scores, fallback preprocessing, same-line thousands-group merging, confidence noise filtering, and automatic failure screenshot bundles. |
 | `executor_v2.py` | True-center button template scanner (plus custom click offsets like the three vertical dots `⋮` inside `settings_button.png`), verified multi-step click flows (`fold`, `check`, `call`, `call_all_in`, `raise` presets + `confirm`, `all_in`), post-click turn-exit verification, and failure capture. |
 | `card_validator.py` | Syntax/duplicate/street cardinality checks, `cards_v2` loading (including `cards_v2/flop/value/T.png` and hole-card `c`↔`s` suit correction), `min(B,G,R)` + `6px` white-padded matching, bottom-right 2D mini-card cross-validation, and GOP3 hand-rank badge (`HIGH CARD`, `PAIR`, etc.) sanity gate. |
-| `telemetry.py` | Visual table context: seat nameplate occupancy (preventing empty-chair ghost cards), `(D)` dealer button detection, per-seat stacks, street bet pills, action badges (`FOLD`/`CHECK`/`CALL`/`RAISE`/`ALL IN` with OCR-typo & stack-0 fallback), and automatic `BB` inference. |
+| `telemetry.py` | Visual table context: top-left `bank_balance` extraction, seat nameplate occupancy (fast `level_badge` red-pixel check preventing empty-chair ghost cards), `(D)` dealer button detection, per-seat stacks, street bet pills, action badges (`FOLD`/`CHECK`/`CALL`/`RAISE`/`ALL IN` with OCR-typo & stack-0 fallback), and automatic `BB` inference. |
 | `ranges.py` | 169 canonical starting hands, 1,326 dead-card-filtered combos, 5-max position preflop charts, action-conditioned villain ranges, and top-`p_cont` range slicing. |
 | `board_texture.py` | Board wetness, monotone/flush-draw/paired/connectedness metrics, draw out counting, nut-blocker detection, and Hero hand role classification. |
 | `equity.py` | Fast preflop equity lookup, range-weighted flop/turn Monte Carlo, exact river combinatorial enumerator, multiway `1/(m+1)` split-pot math, and short-stack side-pot caps. |
 | `strategy_v2.py` | Pot-scale-invariant calling-station fold-equity model (floor `>= 0.22`), `hero_eligible_pot` main-pot EV, conditional "equity-when-called", equity realization (`R_eq`), position & SPR adjustments, `CASH_5MAX` default rake (`0.07`), postflop `ALL_IN` gating (no shoves with `AIR`, `WEAK_DRAW`, or `BLUFF_CATCHER`), and direct evaluation of exact GOP3 preset buttons. |
-| `tracker.py` | Multi-frame `HandTracker` (hand boundaries, street transitions, preflop `BB` carry-forward, `table_bb` fixed override, `reset_table_context()` on table switch, PFR & Hero initiative) and persistent `OpponentHUDStore` (`VPIP`, `PFR`, `AF`, `Fold-to-Bet` in `logs/poker_v2/opponents_db.json`). |
+| `tracker.py` | Multi-frame `HandTracker` (hand boundaries, street transitions, preflop `BB` carry-forward, `table_bb` fixed override, `reset_table_context()` on table switch, PFR & Hero initiative, true `total_wealth` PnL across auto top-ups, rolling `session_bb_per_100`, `hand_result` JSONL logging with empirical rake estimate, and session stop-loss check). |
 | `stocker.py` | Profit-locking ("Auto-Ratchet") table switcher (`TableStocker`): locks Hand #1 buy-in baseline, plays out `+EV` hands first, and executes the 4-click table switch (`settings` → `leave` → `switch_table` → `play`) after a verified `FOLD`. |
 | `fixture_tools.py` | Live `F9` fixture bundle capture (`fixture.png` + `annotated_preview.png` + editable `fixture.json` sidecar) and one-command promoter into `tests/fixtures/poker_v2/`. |
 | `arena.py` / `replay_fixtures.py` | Headless 5-max duplicate-deck simulator (`bb/100` benchmark vs v1 & GOP3 archetypes) and real screenshot side-by-side replay tool. |
@@ -44,9 +44,10 @@ python run_poker.py --engine v2 --mode cash_5max --debug --debug-turns --dry-run
 # 2. Live Cash / Saloon 5-Max play (Profit Stocking is ON by default at 2.5x)
 python run_poker.py --engine v2 --mode cash_5max --debug
 
-#    Disable Profit Stocking or override Big Blind explicitly:
+#    Disable Profit Stocking, override Big Blind, or set session stop-loss (in buy-ins; 0 disables):
 python run_poker.py --engine v2 --mode cash_5max --no-stock --debug
 python run_poker.py --engine v2 --mode cash_5max --bb 800 --debug
+python run_poker.py --engine v2 --mode cash_5max --stop-loss-bi 15 --debug
 
 #    Strict double-up (e.g. 40k -> 80k) or 3x (40k -> 120k) with fixed buy-in:
 python run_poker.py --engine v2 --mode cash_5max --stock-mult 2.0 --stock-buyin 40000 --debug
@@ -151,8 +152,8 @@ Current verified fixtures in `tests/fixtures/poker_v2/`: `200k_1.png`, `200k_2.p
 
 ## Observability & Failure Bundles
 
-- **Session Logs**: Written to `logs/poker_v2/<YYYY-MM-DD>/session_<timestamp>.log` (`DEBUG` level) and `decisions_<timestamp>.jsonl`.
-- **Persistent Opponent HUD**: Written to `logs/poker_v2/opponents_db.json`.
+- **Session Logs**: Written to `logs/poker_v2/<YYYY-MM-DD>/session_<timestamp>.log` (`DEBUG` level) and `decisions_<timestamp>.jsonl` (includes `decision`, `hand_result`, and `stop_loss` events).
+- **Removed HUD DB**: `OpponentHUDStore` / `opponents_db.json` and `seat.name`/`seat.title`/`seat.level` OCR were removed to save 8 EasyOCR calls per turn and avoid noisy player-ID tracking.
 - **Per-Turn Debug Snapshots (`--debug-turns`)**: When enabled, every detected turn (whenever the `FOLD` button is visible — whether acted, skipped as invalid, or switched by stocking) saves a folder under `logs/poker_v2/<YYYY-MM-DD>/turns_<session_id>/<turn>_<time>_<street>_<pos>_<action>/` containing `fixture.png`, `annotated_preview.png` (with a top-left decision banner), and `fixture.json` (all F9 telemetry fields plus a `decision` block with action, EV, preset EVs, execution report, and validation errors).
 - **Failure Screenshots**: Whenever OCR parsing fails, confidence drops below threshold, cards fail validation, an expected UI button is missing, a post-click screen check stays stuck, or a stocking switch times out, `FailureCapture` saves a collision-free bundle under `errors/poker_v2/<YYYY-MM-DD>/<timestamp>_<stage>_<id>/` containing:
   - `game_window.png` (raw captured frame)
@@ -172,4 +173,4 @@ Current verified fixtures in `tests/fixtures/poker_v2/`: `200k_1.png`, `200k_2.p
 - [x] **Calibrate Seat 0 `(D)` dealer puck ROI** — calibrated all 5 seat `dealer_zone` anchors and replaced per-box search with generalized table-wide search + nearest-seat anchor assignment (`50k_bb4.png`, `50k_bb5.png`).
 - [ ] **Collect & promote remaining `F9` real-table fixtures** — empty Seats 0 & 2, River 5-card boards, open Raise preset drawer, `K`/`M` opponent stacks, and stocking menu transitions.
 - [ ] **Live end-to-end verification of Profit Stocking** — verify the full 4-click table switch (`settings -> leave -> switch_table -> play`) on a live table.
-- [ ] **Empirical fold-equity / strategy calibrator** — offline script fitting `continue_prob` & villain tendencies from accumulated `logs/poker_v2/*/decisions_*.jsonl` and `logs/poker_v2/opponents_db.json`.
+- [ ] **Empirical fold-equity / strategy calibrator** — offline script fitting `continue_prob` & empirical rake % from accumulated `logs/poker_v2/*/decisions_*.jsonl` (`decision` + `hand_result` events).

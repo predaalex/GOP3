@@ -1,4 +1,4 @@
-"""Live Poker v2 runner session: telemetry, HUD tracking, Strategy v2, verified clicks, profit stocking, and F9 sidecar capture."""
+"""Live Poker v2 runner session: telemetry, bankroll PnL tracking, Strategy v2, verified clicks, profit stocking, stop-loss, and F9 sidecar capture."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from gop3.games.poker.v2.state import RichTableState
 from gop3.games.poker.v2.stocker import DEFAULT_STOCK_MULTIPLIER, StockSwitchReport, TableStocker
 from gop3.games.poker.v2.strategy_v2 import PokerStrategyEngineV2, StrategyDecisionV2
 from gop3.games.poker.v2.telemetry import PokerTelemetryExtractorV2
-from gop3.games.poker.v2.tracker import DEFAULT_HUD_DB_PATH, HandTracker, OpponentHUDStore
+from gop3.games.poker.v2.tracker import HandTracker
 
 
 class PokerBotSessionV2:
@@ -54,10 +54,10 @@ class PokerBotSessionV2:
         stock_multiplier: float = DEFAULT_STOCK_MULTIPLIER,
         stock_buyin: Optional[int] = None,
         stock_immediate: bool = False,
+        stop_loss_bi: float = 15.0,
         fixed_bb: Optional[int] = None,
         log_dir: Path = LOGS_V2_DIR,
         errors_dir: Path = V2_ERRORS_DIR,
-        hud_db_path: Optional[Path] = DEFAULT_HUD_DB_PATH,
         ocr: Optional[PokerOCRV2] = None,
         grab_fn: Callable[[object], np.ndarray] = grab_window_bgr,
         click_fn: Optional[Callable[[object, tuple[int, int]], None]] = None,
@@ -71,6 +71,9 @@ class PokerBotSessionV2:
         self.dry_run = dry_run
         self.save_examples = save_examples
         self.fixed_bb = fixed_bb
+        self.stop_loss_bi = float(stop_loss_bi)
+        self.stop_loss_triggered: bool = False
+        self.stop_loss_reason: str = ""
         self.grab_fn = grab_fn
         self._turn_counter = 0
         self._failsafe_paused: bool = False
@@ -106,8 +109,7 @@ class PokerBotSessionV2:
             logger=self.logger,
             failure_capture=self.failure_capture,
         )
-        self.hud = OpponentHUDStore(db_path=hud_db_path, logger=self.logger)
-        self.tracker = HandTracker(hud=self.hud, logger=self.logger, fixed_bb=fixed_bb)
+        self.tracker = HandTracker(logger=self.logger, fixed_bb=fixed_bb)
         self.strategy = PokerStrategyEngineV2(
             equity_samples=equity_samples,
             logger=self.logger,
@@ -235,10 +237,44 @@ class PokerBotSessionV2:
                 )
                 return None
 
-            hud_hints = self.tracker.update_on_turn(state)
+            self.tracker.update_on_turn(state)
+            buyin_ref = self.stocker.baseline_buyin or self.stocker.fixed_buyin or (
+                (self.tracker.table_bb * 10) if self.tracker.table_bb else None
+            )
+            hit_sl, sl_reason = self.tracker.should_stop_loss(
+                stop_loss_bi=self.stop_loss_bi,
+                buyin=buyin_ref,
+            )
+            if hit_sl:
+                self.stop_loss_triggered = True
+                self.stop_loss_reason = sl_reason
+                self.logger.warning(f"[STOP_LOSS] Triggered — pausing/stopping session ({sl_reason})")
+                self.logger.write_jsonl(
+                    "stop_loss",
+                    {
+                        "hand_id": self.tracker.hand_id,
+                        "cumulative_pnl": self.tracker.cumulative_pnl,
+                        "completed_hands": self.tracker.completed_hands,
+                        "session_bb_per_100": (
+                            round(self.tracker.session_bb_per_100, 2)
+                            if self.tracker.session_bb_per_100 is not None
+                            else None
+                        ),
+                        "stop_loss_bi": self.stop_loss_bi,
+                        "buyin_ref": buyin_ref,
+                        "reason": sl_reason,
+                    },
+                )
+                self._maybe_save_turn_debug(
+                    frame,
+                    state,
+                    status="stop_loss",
+                    action_label="stop_loss",
+                )
+                return None
+
             decision = self.strategy.decide(
                 state,
-                hud_hints=hud_hints,
                 hero_has_initiative=self.tracker.hero_has_initiative,
             )
 
@@ -331,7 +367,6 @@ class PokerBotSessionV2:
             self.logger.info("[FAILSAFE] Mouse moved away from (0, 0) — resuming clicks.")
 
     def close(self) -> None:
-        self.hud.save()
         self.logger.close()
 
 
@@ -347,6 +382,7 @@ def run_v2(
     stock_multiplier: float = DEFAULT_STOCK_MULTIPLIER,
     stock_buyin: Optional[int] = None,
     stock_immediate: bool = False,
+    stop_loss_bi: float = 15.0,
     fixed_bb: Optional[int] = None,
 ) -> None:
     """Attach to the live GOP3 window and run the Poker v2 bot loop."""
@@ -363,6 +399,7 @@ def run_v2(
         stock_multiplier=stock_multiplier,
         stock_buyin=stock_buyin,
         stock_immediate=stock_immediate,
+        stop_loss_bi=stop_loss_bi,
         fixed_bb=fixed_bb,
     )
     manual_recorder = ErrorRecorder(ERRORS_DIR)
@@ -375,9 +412,10 @@ def run_v2(
         if stock_enabled
         else "OFF"
     )
+    sl_desc = f"{stop_loss_bi:g} BI" if stop_loss_bi > 0 else "OFF"
     session.logger.info(
         f"Poker v2 started | mode={session.profile.display_name} dry_run={dry_run} "
-        f"bb={fixed_bb or 'auto'} stock={stock_desc} debug={debug} debug_turns={debug_turns} "
+        f"bb={fixed_bb or 'auto'} stock={stock_desc} stop_loss={sl_desc} debug={debug} debug_turns={debug_turns} "
         f"log={session.logger.log_file_path}"
     )
     if debug_turns:
@@ -413,6 +451,9 @@ def run_v2(
 
             frame = grab_window_bgr(game_window)
             outcome = session.step_frame(game_window, frame)
+            if session.stop_loss_triggered:
+                session.logger.warning(f"[STOP_LOSS] Stopping session gracefully: {session.stop_loss_reason}")
+                break
             if outcome is None:
                 _sleep_with_hotkey(LOOP_SLEEP_SECONDS, _handle_save_hotkey)
                 continue

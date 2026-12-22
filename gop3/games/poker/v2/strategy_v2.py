@@ -55,16 +55,6 @@ def _binom_pmf(n: int, k: int, p: float) -> float:
     return comb(n, k) * (p ** k) * ((1.0 - p) ** (n - k))
 
 
-@dataclass(frozen=True)
-class OpponentModelHint:
-    """Optional per-seat HUD overrides supplied by `OpponentHUDStore` (Feature 09)."""
-
-    vpip: Optional[float] = None
-    pfr: Optional[float] = None
-    fold_to_bet: Optional[float] = None
-    aggression_factor: Optional[float] = None
-
-
 @dataclass
 class StrategyDecisionV2:
     """Complete explainable Strategy v2 decision output."""
@@ -239,7 +229,6 @@ def compute_equity_realization_factor(
 
 def _build_active_opponent_ranges_and_caps(
     state: RichTableState,
-    hud_hints: Optional[Dict[int, OpponentModelHint]] = None,
 ) -> Tuple[List[HandRange], List[float], int, bool]:
     """Derive per-opponent `(HandRange, max_additional_chips_callable)` plus count of already-all-in villains."""
     profile = state.profile
@@ -258,7 +247,6 @@ def _build_active_opponent_ranges_and_caps(
 
     if active:
         for seat in active:
-            hint = (hud_hints or {}).get(seat.seat_id)
             seat_bet = float(seat.street_bet or 0)
             bet_bb = max(facing_total_bb if seat.last_action in (OpponentAction.RAISE, OpponentAction.ALL_IN) else 1.0, seat_bet / bb)
             stack_bb = ((seat.stack + seat_bet) / bb) if seat.stack is not None else None
@@ -273,9 +261,6 @@ def _build_active_opponent_ranges_and_caps(
                 action=eff_action,
                 bet_to_bb=bet_bb,
                 opp_stack_bb=stack_bb,
-                title=seat.title,
-                vpip=hint.vpip if hint else None,
-                pfr=hint.pfr if hint else None,
                 profile=profile,
             )
             ranges.append(rng)
@@ -387,7 +372,6 @@ class PokerStrategyEngineV2:
         self,
         state: RichTableState,
         *,
-        hud_hints: Optional[Dict[int, OpponentModelHint]] = None,
         hero_has_initiative: Optional[bool] = None,
     ) -> StrategyDecisionV2:
         """Compute optimal GOP3 `GameAction` with full preset EV table and diagnostic breakdown."""
@@ -409,7 +393,7 @@ class PokerStrategyEngineV2:
 
         board_info = analyze_board_and_hand(state.valid_hand, state.valid_board)
         opp_ranges, opp_extra_caps, unfoldable_all_ins, facing_aggression = _build_active_opponent_ranges_and_caps(
-            state, hud_hints=hud_hints
+            state
         )
         n_opps = len(opp_ranges)
         foldable_opps = max(0, n_opps - unfoldable_all_ins)
@@ -551,12 +535,6 @@ class PokerStrategyEngineV2:
                 cond_eq_cache[key] = est.total_equity
             return cond_eq_cache[key]
 
-        avg_ftb: Optional[float] = None
-        if hud_hints:
-            ftbs = [h.fold_to_bet for h in hud_hints.values() if h.fold_to_bet is not None]
-            if ftbs:
-                avg_ftb = sum(ftbs) / len(ftbs)
-
         pot_after_call = float(eligible_pot + effective_call)
         best_raise_name: Optional[str] = None
         best_raise_extra: int = 0
@@ -573,7 +551,6 @@ class PokerStrategyEngineV2:
                 profile=profile,
                 board_wetness=board_info.wetness,
                 facing_aggression=facing_aggression,
-                avg_fold_to_bet_hint=avg_ftb,
             )
             # Narrow villain's continuing range as bet size increases (Adverse Selection / Equity-When-Called!)
             # Massive overbets (>1.25x pot) isolate only the very top of villain's range (sets/two-pair+/monsters).

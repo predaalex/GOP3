@@ -249,7 +249,6 @@ def test_session_v2_folds_first_then_switches_table_after_fold_verified(tmp_path
         stock_buyin=40_000,
         log_dir=tmp_path / "logs",
         errors_dir=tmp_path / "errors",
-        hud_db_path=tmp_path / "hud.json",
         grab_fn=_next_frame,
         click_fn=_record_click,
         console_log=False,

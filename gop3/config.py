@@ -40,6 +40,7 @@ class PokerLayout:
     pot: Rect = ((672, 281), (949, 350))
     call_button: Rect = ((766, 847), (1100, 915))
     my_money: Rect = ((918, 727), (1030, 765))
+    bank_balance: Rect = ((208, 42), (372, 82))
     opponents_cards: Tuple[Rect, ...] = (
         ((470, 260), (560, 380)),
         ((1060, 260), (1160, 390)),

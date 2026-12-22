@@ -28,7 +28,7 @@ from gop3.games.poker.v2.state import (
 from gop3.games.poker.v2.stocker import DEFAULT_STOCK_MULTIPLIER, StockSwitchReport, TableStocker
 from gop3.games.poker.v2.strategy_v2 import PokerStrategyEngineV2, StrategyDecisionV2
 from gop3.games.poker.v2.telemetry import PokerTelemetryExtractorV2
-from gop3.games.poker.v2.tracker import HandTracker, OpponentHUDStore
+from gop3.games.poker.v2.tracker import HandTracker
 
 __all__ = [
     "BoardAnalysis",
@@ -46,7 +46,6 @@ __all__ = [
     "ModeProfile",
     "OCRReadResult",
     "OpponentAction",
-    "OpponentHUDStore",
     "PokerActionExecutorV2",
     "PokerBotSessionV2",
     "PokerCardValidatorV2",
